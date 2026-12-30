@@ -285,7 +285,9 @@ export default function ProfileScreen() {
         visible={showDeleteAccount}
         transparent
         animationType="fade"
-        onRequestClose={() => !deleting && setShowDeleteAccount(false)}
+        onRequestClose={() => {
+          if (!deleting) setShowDeleteAccount(false);
+        }}
       >
         <View style={styles.modalOverlay}>
           <Card style={styles.deleteModal}>

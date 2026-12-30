@@ -126,7 +126,7 @@ export default function PostJobScreen() {
       if (trimmedLocation.length < 3) next.location = 'Add a ZIP code or a neighborhood/area name.';
       else if (trimmedLocation.length > 40) next.location = 'Keep the area name under 40 characters.';
       else if (!isValidCoarseLocation(trimmedLocation)) {
-        next.location = 'Use a ZIP code (e.g. 78704) or a plain area name (e.g. North Austin) — no street address.';
+        next.location = 'Use a ZIP code (78704) or an area without numbers (Austin, TX). No street address.';
       }
       if (!price || Number.isNaN(priceNum) || priceNum <= 0) next.price = 'Enter your budget in dollars.';
       if (!flexible && !schedule) next.schedule = 'Choose a date and time, or let the provider suggest a time.';
@@ -328,7 +328,7 @@ export default function PostJobScreen() {
           <Field
             label="Location"
             icon="location-outline"
-            placeholder="e.g. 'North Austin' or '78704'"
+            placeholder="e.g. Austin, TX or 78704"
             value={location}
             onChangeText={(value) => {
               setLocation(value);

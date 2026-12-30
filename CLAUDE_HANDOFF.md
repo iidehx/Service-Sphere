@@ -62,7 +62,7 @@ When an `EXPO_PUBLIC_*` value changes, restart the Expo workflow: Expo inlines t
 
 ### Mobile app and state
 
-- Expo SDK 54, React Native 0.81, TypeScript, Expo Router v6.
+- Expo SDK 58, React Native 0.88, React 19.3, TypeScript 6, Expo Router 58.
 - Routes are file-based in `artifacts/service-app/app/`. The `(tabs)` group contains the main jobs, browse, messages, providers, and profile surfaces.
 - Global marketplace state and data operations live in `artifacts/service-app/context/ServiceAppContext.tsx`.
 - Types, role/job models, constants, demo fixtures, and validation helpers are in `artifacts/service-app/context/types.ts`.
@@ -193,7 +193,7 @@ Last known verification after the recent feature merges:
 
 ### Known documentation drift
 
-- Root `README.md` describes Expo SDK 53 and an older, smaller feature set. The current package/replit guidance is Expo SDK 54; use `artifacts/service-app/package.json` and current source.
+- Root `README.md` describes Expo SDK 53 and an older, smaller feature set. The current version is Expo SDK 58; use `artifacts/service-app/package.json` and current source.
 - `artifacts/service-app/FIREBASE_SETUP.md` includes an older sample Storage rule for `avatars/{userId}/{fileName}`. The actual source of truth is `artifacts/service-app/storage.rules`, which currently uses `avatars/{fileName}` and includes job-photo paths. Do not paste the obsolete snippet into Firebase Console.
 - Setup docs describe Firebase mode as needing all six config values; `lib/firebase.ts` currently uses only four values to decide whether it is configured. Populate all six rather than relying on this partial readiness check.
 

@@ -136,7 +136,6 @@ function ProviderCard({
             onPress={onToggleSaved}
             hitSlop={8}
             testID={`bookmark-${profile.id}`}
-            accessibilityRole="button"
             accessibilityLabel={isSaved ? `Remove ${profile.name} from saved` : `Save ${profile.name}`}
             style={({ pressed }) => [styles.bookmarkBtn, { opacity: pressed ? 0.6 : 1 }]}
           >
@@ -454,14 +453,14 @@ export default function ProvidersScreen() {
                     : 'Try adjusting your search or clearing the category filter.'
                 }
               />
-            ) : null
+            ) : undefined
           }
           ListHeaderComponent={
             displayList.length > 0 && !(viewMode === 'all' ? loading : savedLoading) ? (
               <Text style={[styles.resultCount, { color: colors.mutedForeground }]}>
                 {displayList.length} provider{displayList.length !== 1 ? 's' : ''}
               </Text>
-            ) : null
+            ) : undefined
           }
         />
       )}

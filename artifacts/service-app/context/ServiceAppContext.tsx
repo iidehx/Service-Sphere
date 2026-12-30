@@ -38,6 +38,7 @@ import {
 } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { readLocalFile } from '@/lib/readLocalFile';
 import { EMAIL_VERIFICATION_REQUIRED, getFirebase, isFirebaseConfigured } from '@/lib/firebase';
 import { createDemoPasswordCredential, verifyDemoPassword } from '@/lib/demoPassword';
 import { hasObjectionableContent, OBJECTIONABLE_CONTENT_MESSAGE } from '@/lib/contentFilter';
@@ -1341,8 +1342,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     const { storage } = getFirebase();
     const urls: string[] = [];
     for (const uri of localUris) {
-      const response = await fetch(uri);
-      const blob = await response.blob();
+      const blob = await readLocalFile(uri);
       const fileRef = storageRef(storage, `jobPhotos/${jobId}/${kind}/${user!.id}-${Date.now()}-${urls.length}.jpg`);
       await uploadBytes(fileRef, blob);
       urls.push(await getDownloadURL(fileRef));
@@ -2497,8 +2497,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     }
     try {
       const { storage } = getFirebase();
-      const response = await fetch(localUri);
-      const blob = await response.blob();
+      const blob = await readLocalFile(localUri);
       const fileRef = storageRef(storage, `avatars/${user.id}-${Date.now()}.jpg`);
       await uploadBytes(fileRef, blob);
       const url = await getDownloadURL(fileRef);

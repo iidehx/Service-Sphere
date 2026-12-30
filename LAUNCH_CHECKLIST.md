@@ -58,10 +58,13 @@ firebase deploy --only hosting --project myapp1-f4fc1
 
 ## 3. Before the App Store and Google Play
 
-- [ ] **Age signals.** Texas law is in effect while an appeal continues, and
-      California's starts January 1, 2027. Both expect apps to use the store's age
-      signal. This needs a newer Expo version plus `expo-age-range`, then one new
-      line in the Privacy Policy.
+- [ ] **Age signals: check on real phones.** Texas law is in effect while an
+      appeal continues, and California's starts January 1, 2027. The app now asks
+      Apple or Google for an age range when it opens and stays closed to minors.
+      This only runs in a store or test build, so try it on an iPhone (iOS 26.2 or
+      newer) and an Android phone before launch.
+      [How Google's works](https://developer.android.com/google/play/age-signals/request-age-signals),
+      [how Expo's works](https://docs.expo.dev/versions/v58.0.0/sdk/age-range/),
       [California AB 1856 analysis](https://billtexts.s3.amazonaws.com/ca/ca-analysishttps-leginfo-legislature-ca-gov-faces-billAnalysisClient-xhtml-bill-id-202520260AB1856-ca-analysis-405548.pdf),
       [Texas SB 2420](https://texasdatalaw.com/tracker/sb-2420/),
       [other states](https://www.wiley.law/alert-Key-Developments-With-State-App-Store-Accountability-Acts-as-Texas-Act-Takes-Effect)
@@ -71,7 +74,8 @@ firebase deploy --only hosting --project myapp1-f4fc1
       `preview` and `production` environments. Without them the app shows a
       configuration message instead of starting.
 - [ ] **Test on real phones.** So far it has been tested in a browser, and the
-      Android bundle compiles.
+      Android and iPhone bundles compile on Expo SDK 58. SDK 58 needs a new
+      build on every phone; older installs cannot load it.
 - [ ] **Store forms:** 18+ rating, United States only, privacy and data safety
       answers that match the Privacy Policy, a demo login for reviewers, and the
       `/privacy`, `/support` and `/delete-account` web links.

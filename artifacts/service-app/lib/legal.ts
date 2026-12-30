@@ -244,7 +244,7 @@ export function legalDocuments(operator: Operator = OPERATOR): Record<LegalDocum
         bullets: [
           'Signed-in members can see your profile, ratings and reviews. Provider profiles include services, rates and reported license details. Your email address is never shown.',
           'Providers can see the description, area and price of open jobs. A quote is visible only to you and the customer who posted the job.',
-          'Your exact address is shown only to the provider you hire. Job photos are shown to you and the provider you hire and, only if you choose to share them, to providers viewing your open job.',
+          'Your exact address is shown only to the provider you hire. Job photos are shown to you and the provider you hire and, unless you turn sharing off when you post, to providers viewing your open job.',
           'Companies that run our systems: Google (Firebase sign-in, database, storage, servers, in the United States) and Expo, Apple and Google (delivering notifications). They may use the data only to provide those services to us.',
           'Authorities or others when the law requires it, to protect someone from harm, or to enforce our terms.',
           'A buyer or successor if the business is sold. This policy would continue to protect your data.',
@@ -276,7 +276,7 @@ export function legalDocuments(operator: Operator = OPERATOR): Record<LegalDocum
       {
         heading: 'Children',
         paragraphs: [
-          `${APP_NAME} is for adults. We do not knowingly collect information from anyone under 18. If you believe a minor has an account, email ${email} and we will delete it.`,
+          `${APP_NAME} is for adults. When you open the app we may ask Apple or Google for your age range, as some state laws require. We use the answer only to keep minors out. It stays on your device and is never used for advertising. We do not knowingly collect information from anyone under 18. If you believe a minor has an account, email ${email} and we will delete it.`,
         ],
       },
       {

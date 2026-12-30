@@ -174,7 +174,7 @@ export default function ChatScreen() {
           contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 14 }}
           showsVerticalScrollIndicator={false}
           ListEmptyComponent={
-            loading ? null : (
+            loading ? undefined : (
               <View style={{ transform: [{ scaleY: -1 }] }}>
                 <EmptyState icon="chatbubble-ellipses-outline" title="Say hello" body="Introduce yourself and clarify the job details." />
               </View>

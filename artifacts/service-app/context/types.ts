@@ -132,7 +132,7 @@ export type Review = {
  * firestore.rules — keep both in sync.
  */
 export function isValidCoarseLocation(value: string): boolean {
-  return /^[0-9]{5}$/.test(value) || /^[A-Za-z][A-Za-z -]{2,39}$/.test(value);
+  return /^[0-9]{5}$/.test(value) || /^[A-Za-z][A-Za-z .,'-]{2,39}$/.test(value);
 }
 export type Job = {
   id: string;

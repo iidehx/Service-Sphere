@@ -8,17 +8,14 @@
     "icon": "./assets/images/service-app-mark.png",
     "scheme": "service-app",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "splash": {
-      "image": "./assets/images/service-app-mark.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#F8FAFC"
-    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.serviceapp.marketplace",
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "entitlements": {
+        "com.apple.developer.declared-age-range": true
       }
     },
     "android": {
@@ -34,6 +31,7 @@
       }
     },
     "web": {
+      "output": "single",
       "favicon": "./assets/images/service-app-mark.png"
     },
     "plugins": [
@@ -46,11 +44,22 @@
       "expo-font",
       "expo-web-browser",
       [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/service-app-mark.png",
+          "imageWidth": 160,
+          "resizeMode": "contain",
+          "backgroundColor": "#F8FAFC"
+        }
+      ],
+      [
         "expo-location",
         {
           "locationWhenInUsePermission": "Service Sphere uses your location once, when you tap Use current area, to find jobs or providers near you. It is rounded to about a kilometer before it is saved.",
           "locationAlwaysAndWhenInUsePermission": false,
-          "locationAlwaysPermission": false
+          "locationAlwaysPermission": false,
+          "motionUsagePermission": false,
+          "locationFullAccuracyPermission": false
         }
       ],
       [

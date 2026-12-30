@@ -94,7 +94,6 @@ export function JobCard({ job, showSave = true }: { job: Job; showSave?: boolean
           <Pressable
             hitSlop={10}
             testID={`save-${job.id}`}
-            accessibilityRole="button"
             accessibilityLabel={saved ? 'Remove from saved jobs' : 'Save job'}
             onPress={() => toggleSaved(job.id)}
           >

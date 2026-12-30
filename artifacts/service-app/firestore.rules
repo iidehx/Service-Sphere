@@ -389,7 +389,7 @@ service cloud.firestore {
     // `isValidCoarseLocation` in context/types.ts.
     function validLocationValue(value) {
       return value is string
-        && (value.matches('^[0-9]{5}$') || value.matches('^[A-Za-z][A-Za-z -]{2,39}$'));
+        && (value.matches('^[0-9]{5}$') || value.matches("^[A-Za-z][A-Za-z .,'-]{2,39}$"));
     }
 
     function validSpecialRequirements(value) {

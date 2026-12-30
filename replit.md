@@ -11,7 +11,7 @@ A two-sided marketplace mobile app (Android-first) for the United States. Custom
 ## Stack
 
 - pnpm workspaces, Node.js 24, TypeScript 5.9
-- Mobile: Expo SDK 54, React Native 0.81.5, expo-router v6
+- Mobile: Expo SDK 58, React Native 0.88, expo-router 58
 - Auth: Firebase Auth (email/password + Google via expo-auth-session)
 - Database: Cloud Firestore (JS SDK v12)
 - Storage: Firebase Storage (profile photos)

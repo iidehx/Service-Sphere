@@ -460,6 +460,9 @@ test('job creation requires a well-formed coarse location and rejects oversized,
   const employer = dbFor('employer');
   await assertSucceeds(setDoc(doc(employer, 'jobs/located-job'), job({ createdAtMs: now + 1 })));
   await assertSucceeds(setDoc(doc(employer, 'jobs/zip-job'), job({ location: '78704', createdAtMs: now + 2 })));
+  for (const [i, location] of ['Austin, TX', 'St. Louis, MO', "O'Fallon, IL", 'Winston-Salem'].entries()) {
+    await assertSucceeds(setDoc(doc(employer, `jobs/city-job-${i}`), job({ location, createdAtMs: now + 20 + i })));
+  }
   await assertFails(
     setDoc(doc(employer, 'jobs/too-short-location'), job({ location: 'NW', createdAtMs: now + 3 })),
   );
