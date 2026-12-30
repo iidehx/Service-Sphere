@@ -20,6 +20,8 @@ import {
   arrayRemove,
   arrayUnion,
   collection,
+  collectionGroup,
+  deleteDoc,
   deleteField,
   doc,
   getDoc,
@@ -28,6 +30,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
@@ -37,8 +40,11 @@ import { getFunctions, httpsCallable } from 'firebase/functions';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { EMAIL_VERIFICATION_REQUIRED, getFirebase, isFirebaseConfigured } from '@/lib/firebase';
 import { createDemoPasswordCredential, verifyDemoPassword } from '@/lib/demoPassword';
+import { hasObjectionableContent, OBJECTIONABLE_CONTENT_MESSAGE } from '@/lib/contentFilter';
+import { TERMS_VERSION } from '@/lib/legal';
 import { mapPasswordAuthError, validatePassword } from '@/lib/passwordPolicy';
 import { clearPushToken } from '@/lib/pushTokens';
+import { credentialsError, requiresLicense } from '@/lib/trades';
 import {
   AppNotification,
   Chat,
@@ -51,9 +57,11 @@ import {
   isValidCoarseLocation,
   Job,
   JobFitFilters,
+  JobOffer,
   JobPhotos,
   makeSeedDb,
   MAX_JOB_PHOTOS,
+  MAX_OFFER_NOTE_LENGTH,
   MAX_SPECIAL_REQUIREMENTS_LENGTH,
   NotificationKind,
   PLATFORM_FEE_RATE,
@@ -78,12 +86,13 @@ export type ProfilePatch = Partial<
   Pick<
     SessionUser,
     'name' | 'workArea' | 'bio' | 'categories' | 'priceRange' | 'companyInfo' | 'avatarUrl' | 'notifyQuotes' | 'availableForWork' | 'emergencyOptIn' | 'availability'
+    | 'licenseStatus' | 'licenseNumber' | 'licenseState' | 'insured'
   >
 > & { areaCoordinates?: SessionUser['areaCoordinates'] | null };
 
 export type NewJobInput = Pick<
   Job,
-  'title' | 'category' | 'details' | 'specialRequirements' | 'priceOffer' | 'scheduledAt' | 'location' | 'areaCoordinates' | 'leaveTimeToEmployee' | 'emergency'
+  'title' | 'category' | 'details' | 'specialRequirements' | 'priceOffer' | 'scheduledAt' | 'location' | 'areaCoordinates' | 'leaveTimeToEmployee' | 'emergency' | 'sharePhotos'
 >;
 
 export type ReviewInput = {
@@ -103,20 +112,27 @@ type ServiceAppContextValue = {
   emailVerified: boolean;
   hasPasswordAuth: boolean;
   needsRole: boolean;
+  /** Signed in, but has not accepted the current Terms yet. */
+  needsTerms: boolean;
   jobs: Job[];
+  /** This provider's live quotes, keyed by job id. */
+  myOffers: Record<string, JobOffer>;
   jobFitFilters: JobFitFilters;
   setJobFitFilters: (filters: JobFitFilters) => void;
   clearJobFitFilters: () => void;
   chats: Chat[];
   notifications: AppNotification[];
+  /** Demo mode only; use useJobOffers. */
+  demoOffers: Record<string, JobOffer[]>;
   unreadNotificationCount: number;
   unreadMessageCount: number;
   // Auth
-  registerWithEmail: (name: string, email: string, password: string, role: Role) => Promise<string | null>;
+  registerWithEmail: (name: string, email: string, password: string, role: Role, acceptedTerms: boolean) => Promise<string | null>;
   loginWithEmail: (email: string, password: string) => Promise<string | null>;
   loginWithGoogleIdToken: (idToken: string, intent: GoogleIntent) => Promise<string | null>;
   loginWithGooglePopup: (intent: GoogleIntent) => Promise<string | null>;
-  completeRoleSelection: (role: Role) => Promise<string | null>;
+  completeRoleSelection: (role: Role, acceptedTerms: boolean) => Promise<string | null>;
+  acceptTerms: () => Promise<string | null>;
   resetPassword: (email: string) => Promise<string | null>;
   sendVerificationEmail: () => Promise<string | null>;
   refreshEmailVerification: () => Promise<boolean | string>;
@@ -136,7 +152,14 @@ type ServiceAppContextValue = {
   addBeforePhotos: (jobId: string, localUris: string[]) => Promise<string | null>;
   /** Assigned-provider-only, once accepted: uploads and appends "after" photos, capped at MAX_JOB_PHOTOS. */
   addAfterPhotos: (jobId: string, localUris: string[]) => Promise<string | null>;
-  acceptJob: (jobId: string) => Promise<{ chatId?: string; error?: string }>;
+  /** Provider: sends or updates their private quote on an open job. */
+  submitOffer: (jobId: string, breakdown: QuoteBreakdown, note: string) => Promise<string | null>;
+  withdrawOffer: (jobId: string) => Promise<string | null>;
+  /** Customer: accepts one provider's quote, which confirms the job. */
+  hireProvider: (jobId: string, offer: JobOffer) => Promise<{ chatId?: string; error?: string }>;
+  /** Either side: ends an unpaid match and puts the job back on the open list. */
+  releaseJob: (jobId: string) => Promise<string | null>;
+  cancelJob: (jobId: string) => Promise<string | null>;
   requestEmergencyMatch: (jobId: string) => Promise<string | null>;
   respondToEmergencyRequest: (jobId: string, response: 'accept' | 'decline') => Promise<{ chatId?: string; error?: string }>;
   toggleSaved: (jobId: string) => Promise<void>;
@@ -148,7 +171,7 @@ type ServiceAppContextValue = {
   completeJob: (jobId: string) => Promise<string | null>;
   submitReview: (jobId: string, input: ReviewInput) => Promise<string | null>;
   // Chat
-  sendMessage: (chatId: string, text: string) => Promise<void>;
+  sendMessage: (chatId: string, text: string) => Promise<string | null>;
   markChatRead: (chatId: string) => void;
   // People
   getUserProfile: (userId: string) => Promise<PublicProfile | null>;
@@ -195,7 +218,34 @@ function mapUser(id: string, d: any): SessionUser {
     availabilityUpdatedAtMs: typeof d?.availabilityUpdatedAtMs === 'number' ? d.availabilityUpdatedAtMs : undefined,
     availabilityTimezoneOffsetMinutes: typeof d?.availabilityTimezoneOffsetMinutes === 'number' ? d.availabilityTimezoneOffsetMinutes : undefined,
     availability: d?.availability ?? '',
+    licenseStatus: d?.licenseStatus === 'licensed' || d?.licenseStatus === 'unlicensed' ? d.licenseStatus : undefined,
+    licenseNumber: typeof d?.licenseNumber === 'string' ? d.licenseNumber : undefined,
+    licenseState: typeof d?.licenseState === 'string' ? d.licenseState : undefined,
+    insured: typeof d?.insured === 'boolean' ? d.insured : undefined,
+    credentialsCertifiedAtMs: typeof d?.credentialsCertifiedAtMs === 'number' ? d.credentialsCertifiedAtMs : undefined,
+    termsVersion: typeof d?.termsVersion === 'string' ? d.termsVersion : undefined,
+    termsAcceptedAtMs: typeof d?.termsAcceptedAtMs === 'number' ? d.termsAcceptedAtMs : undefined,
     createdAtMs: typeof d?.createdAtMs === 'number' ? d.createdAtMs : Date.now(),
+  };
+}
+
+function mapOffer(id: string, d: any): JobOffer {
+  const amount = (value: unknown) => (typeof value === 'number' ? value : 0);
+  return {
+    id,
+    jobId: d?.jobId ?? '',
+    providerId: d?.providerId ?? id,
+    providerName: d?.providerName ?? 'Provider',
+    price: amount(d?.price),
+    breakdown: {
+      labor: amount(d?.breakdown?.labor),
+      materials: amount(d?.breakdown?.materials),
+      expectedHours: amount(d?.breakdown?.expectedHours),
+      extraFees: amount(d?.breakdown?.extraFees),
+    },
+    note: typeof d?.note === 'string' ? d.note : '',
+    createdAtMs: amount(d?.createdAtMs),
+    updatedAtMs: amount(d?.updatedAtMs),
   };
 }
 
@@ -208,10 +258,10 @@ function mapJob(id: string, d: any): Job {
     specialRequirements: typeof d?.specialRequirements === 'string' ? d.specialRequirements : '',
     priceOffer: typeof d?.priceOffer === 'number' ? d.priceOffer : 0,
     employerId: d?.employerId ?? '',
-    employerName: d?.employerName ?? 'Employer',
+    employerName: d?.employerName ?? 'Customer',
     employeeId: d?.employeeId ?? undefined,
     employeeName: d?.employeeName ?? undefined,
-    status: ['open', 'emergency_pending', 'negotiating', 'accepted', 'completed'].includes(d?.status) ? d.status : 'open',
+    status: ['open', 'emergency_pending', 'negotiating', 'accepted', 'completed', 'cancelled'].includes(d?.status) ? d.status : 'open',
     scheduledAt: d?.scheduledAt ?? '',
     // Legacy jobs created before this field existed have no location at all —
     // default to '' so every surface can safely treat it as "not provided".
@@ -232,6 +282,10 @@ function mapJob(id: string, d: any): Job {
     paymentStatus: ['pending', 'paid', 'refunded'].includes(d?.paymentStatus) ? d.paymentStatus : 'pending',
     reviewedBy: Array.isArray(d?.reviewedBy) ? d.reviewedBy : [],
     createdAtMs: typeof d?.createdAtMs === 'number' ? d.createdAtMs : Date.now(),
+    offerCount: typeof d?.offerCount === 'number' ? d.offerCount : 0,
+    sharePhotos: Boolean(d?.sharePhotos),
+    releasedBy: typeof d?.releasedBy === 'string' ? d.releasedBy : undefined,
+    cancelledAtMs: typeof d?.cancelledAtMs === 'number' ? d.cancelledAtMs : undefined,
   };
 }
 
@@ -295,18 +349,19 @@ function friendlyError(e: any): string {
   if (code.includes('invalid-email')) return 'That email address looks invalid.';
   const passwordError = mapPasswordAuthError(e);
   if (passwordError) return passwordError;
-  if (code.includes('operation-not-allowed')) return 'Email sign-up is not enabled yet. Please contact the app administrator.';
+  if (code.includes('operation-not-allowed')) return 'Email sign-up is not available right now. Please try again later.';
   if (code.includes('quota-exceeded')) return 'Email delivery is temporarily unavailable. Please try again later.';
   if (code.includes('too-many-requests')) return 'Too many attempts. Please wait a few minutes and try again.';
   if (code.includes('network-request-failed')) return 'Network error. Check your connection and try again.';
-  if (code.includes('permission-denied')) return 'Permission denied. Make sure the Firestore security rules are published.';
+  if (code.includes('permission-denied')) return 'That could not be saved. It may have just changed, or it is not available to your account. Refresh and try again.';
   if (code.includes('unavailable')) return 'The service is temporarily unreachable. Try again shortly.';
   const message = typeof e?.message === 'string' ? e.message.replace(/^Firebase:\s*/, '') : '';
   return message || 'Something went wrong. Please try again.';
 }
 
-function newUserDoc(name: string, email: string, role: Role) {
+function newUserDoc(name: string, email: string, role: Role, acceptedTerms: boolean) {
   return {
+    ...(acceptedTerms ? { termsVersion: TERMS_VERSION, termsAcceptedAtMs: Date.now() } : {}),
     name: name.trim() || 'New user',
     email: email.trim().toLowerCase(),
     role,
@@ -355,6 +410,11 @@ function publicProfileDoc(user: Omit<SessionUser, 'id'> | SessionUser) {
       ? { availabilityTimezoneOffsetMinutes: user.availabilityTimezoneOffsetMinutes }
       : {}),
     availability: user.availability ?? '',
+    ...(user.licenseStatus ? { licenseStatus: user.licenseStatus } : {}),
+    ...(user.licenseNumber !== undefined ? { licenseNumber: user.licenseNumber } : {}),
+    ...(user.licenseState !== undefined ? { licenseState: user.licenseState } : {}),
+    ...(user.insured !== undefined ? { insured: user.insured } : {}),
+    ...(user.credentialsCertifiedAtMs !== undefined ? { credentialsCertifiedAtMs: user.credentialsCertifiedAtMs } : {}),
     createdAtMs: user.createdAtMs,
   };
 }
@@ -379,6 +439,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   );
   const [hasPasswordAuth, setHasPasswordAuth] = useState(false);
   const [fbJobs, setFbJobs] = useState<Job[]>([]);
+  const [fbMyOffers, setFbMyOffers] = useState<Record<string, JobOffer>>({});
   const [fbChats, setFbChats] = useState<Chat[]>([]);
   const [fbNotifs, setFbNotifs] = useState<AppNotification[]>([]);
 
@@ -392,6 +453,15 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   const docWriteInFlight = useRef(false);
   const accountDeletionInFlight = useRef(false);
 
+  // Durable, server-timestamped evidence of what the member agreed to.
+  const legalRecord = (uid: string, kind: 'terms' | 'credentials', details: Record<string, unknown>) => ({
+    uid,
+    kind,
+    version: TERMS_VERSION,
+    details,
+    createdAt: serverTimestamp(),
+  });
+
   const writeNewUserDocs = async (
     db: ReturnType<typeof getFirebase>['db'],
     userId: string,
@@ -400,6 +470,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     const batch = writeBatch(db);
     batch.set(doc(db, 'users', userId), profile);
     batch.set(doc(db, 'publicProfiles', userId), publicProfileDoc(profile));
+    if (profile.termsVersion) batch.set(doc(collection(db, 'legalRecords')), legalRecord(userId, 'terms', {}));
     await batch.commit();
   };
 
@@ -417,7 +488,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
           try {
             const parsed = JSON.parse(saved) as DemoDb;
             if (parsed && parsed.users && Array.isArray(parsed.jobs)) {
-              setDemoDb({ ...parsed, jobPrivateLocations: parsed.jobPrivateLocations ?? {} });
+              setDemoDb({ ...parsed, jobPrivateLocations: parsed.jobPrivateLocations ?? {}, offers: parsed.offers ?? {} });
               return;
             }
           } catch {
@@ -451,6 +522,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
         setHasPasswordAuth(false);
         setFbUser(null);
         setFbJobs([]);
+        setFbMyOffers({});
         setFbChats([]);
         setFbNotifs([]);
         setNeedsRole(false);
@@ -483,11 +555,12 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
             setNeedsRole(true);
             setReady(true);
           } else {
-            // Google login (or restored session) without a profile: default Employee doc.
+            // Google login (or restored session) without a profile: default
+            // customer account. The Terms gate runs before anything else.
             docWriteInFlight.current = true;
             try {
               const u = auth.currentUser;
-              await writeNewUserDocs(db, authUid, newUserDoc(u?.displayName ?? 'New user', u?.email ?? '', 'employer'));
+              await writeNewUserDocs(db, authUid, newUserDoc(u?.displayName ?? 'New user', u?.email ?? '', 'employer', false));
             } catch {
               setReady(true);
             } finally {
@@ -511,7 +584,9 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   //   - Providers fetch the open marketplace plus jobs they are a
   //     participant in (claimed/negotiating, accepted, or completed),
   //     merged into one list.
-  const fbProfileComplete = Boolean(fbUser && isProfileComplete(fbUser));
+  // Mirrors isComplete() in firestore.rules: no marketplace data until the
+  // member has accepted the Terms and finished their profile.
+  const fbProfileComplete = Boolean(fbUser && fbUser.termsVersion && isProfileComplete(fbUser));
 
   useEffect(() => {
     if (mode !== 'firebase' || !authUid || !fbUser) return;
@@ -567,6 +642,13 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
             snap.docs.forEach((d) => requestedJobs.set(d.id, mapJob(d.id, d.data())));
             publish();
           },
+          () => undefined,
+        ),
+        onSnapshot(
+          query(collectionGroup(db, 'offers'), where('providerId', '==', authUid)),
+          (snap) => setFbMyOffers(Object.fromEntries(
+            snap.docs.map((d) => mapOffer(d.id, d.data())).map((offer) => [offer.jobId, offer]),
+          )),
           () => undefined,
         ),
       );
@@ -663,6 +745,14 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     return [...list].sort((a, b) => b.createdAtMs - a.createdAtMs);
   }, [mode, fbJobs, demoDb]);
 
+  const myOffers: Record<string, JobOffer> = useMemo(() => {
+    if (mode === 'firebase') return fbMyOffers;
+    if (!user) return {};
+    return Object.fromEntries(
+      Object.values(demoDb?.offers ?? {}).flat().filter((offer) => offer.providerId === user.id).map((offer) => [offer.jobId, offer]),
+    );
+  }, [mode, fbMyOffers, demoDb, user]);
+
   const chats: Chat[] = useMemo(() => {
     const list = mode === 'firebase' ? fbChats : user ? (demoDb?.chats ?? []).filter((c) => c.participants.includes(user.id)) : [];
     return [...list].sort((a, b) => b.lastMessageAtMs - a.lastMessageAtMs);
@@ -684,6 +774,13 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   }, [chats, user]);
 
   const updateDemo = (fn: (d: DemoDb) => DemoDb) => setDemoDb((prev) => (prev ? fn(prev) : prev));
+
+  // Conversations are per customer/provider pair, so a job that changes
+  // provider never exposes the first provider's messages to the next one.
+  // Older jobs used one chat per job; those are still found here.
+  const jobChatId = (job: Job) =>
+    chats.find((c) => c.jobId === job.id && (!job.employeeId || c.participants.includes(job.employeeId)))?.id
+    ?? chatIdForJob(job.id, job.employeeId ?? '');
 
   const demoNotify = (
     d: DemoDb,
@@ -731,10 +828,12 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   // document's own state changes — the client never asks for a push directly.
 
   // ---- Auth operations ------------------------------------------------------
-  const registerWithEmail = async (name: string, email: string, password: string, role: Role) => {
+  const registerWithEmail = async (name: string, email: string, password: string, role: Role, acceptedTerms: boolean) => {
+    if (!acceptedTerms) return 'Confirm you are 18 or older and accept the Terms to continue.';
     const cleanName = name.trim();
     const cleanEmail = email.trim().toLowerCase();
     if (cleanName.length < 2) return 'Please enter your full name (at least 2 characters).';
+    if (hasObjectionableContent(cleanName)) return OBJECTIONABLE_CONTENT_MESSAGE;
     const passwordValidation = validatePassword(password);
     if (!passwordValidation.isValid) return passwordValidation.message;
 
@@ -748,7 +847,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
         users: {
           ...d.users,
           [id]: {
-            ...newUserDoc(cleanName, cleanEmail, role),
+            ...newUserDoc(cleanName, cleanEmail, role, true),
             id,
             ...passwordCredential,
           },
@@ -768,7 +867,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       } catch {
         // Display name is cosmetic; continue.
       }
-      await writeNewUserDocs(db, cred.user.uid, newUserDoc(cleanName, cleanEmail, role));
+      await writeNewUserDocs(db, cred.user.uid, newUserDoc(cleanName, cleanEmail, role, true));
       await sendEmailVerification(cred.user);
       setEmailVerified(false);
       return null;
@@ -834,14 +933,15 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const completeRoleSelection = async (role: Role) => {
+  const completeRoleSelection = async (role: Role, acceptedTerms: boolean) => {
+    if (!acceptedTerms) return 'Confirm you are 18 or older and accept the Terms to continue.';
     if (mode === 'demo') return null;
     const { auth, db } = getFirebase();
     const u = auth.currentUser;
     if (!u) return 'Your session expired. Please sign in again.';
     docWriteInFlight.current = true;
     try {
-      await writeNewUserDocs(db, u.uid, newUserDoc(u.displayName ?? 'New user', u.email ?? '', role));
+      await writeNewUserDocs(db, u.uid, newUserDoc(u.displayName ?? 'New user', u.email ?? '', role, true));
       googleIntent.current = null;
       setNeedsRole(false);
       return null;
@@ -849,6 +949,25 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       return friendlyError(e);
     } finally {
       docWriteInFlight.current = false;
+    }
+  };
+
+  const acceptTerms = async () => {
+    if (!user) return 'Please sign in first.';
+    const accepted = { termsVersion: TERMS_VERSION, termsAcceptedAtMs: Date.now() };
+    if (mode === 'demo') {
+      updateDemo((d) => ({ ...d, users: { ...d.users, [user.id]: { ...d.users[user.id], ...accepted } } }));
+      return null;
+    }
+    try {
+      const { db } = getFirebase();
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', user.id), accepted);
+      batch.set(doc(collection(db, 'legalRecords')), legalRecord(user.id, 'terms', {}));
+      await batch.commit();
+      return null;
+    } catch (e) {
+      return friendlyError(e);
     }
   };
 
@@ -978,7 +1097,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   // ---- Job operations --------------------------------------------------------
   const addJob = async (input: NewJobInput) => {
     if (!user) return { error: 'Please sign in first.' };
-    if (user.role !== 'employer') return { error: 'Only employers can post jobs.' };
+    if (user.role !== 'employer') return { error: 'Only customer accounts can post jobs.' };
     if (!isValidCoarseLocation(input.location.trim())) {
       return { error: 'Location must be a ZIP code or a plain area/neighborhood name — not a street address.' };
     }
@@ -986,7 +1105,10 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       return { error: `Keep special requirements under ${MAX_SPECIAL_REQUIREMENTS_LENGTH} characters.` };
     }
     if (input.emergency && (input.leaveTimeToEmployee || !input.areaCoordinates)) {
-      return { error: 'Emergency requests need a specific future time and rounded area location.' };
+      return { error: 'Urgent requests need a specific future time and your rounded area.' };
+    }
+    if (hasObjectionableContent(input.title, input.details, input.specialRequirements)) {
+      return { error: OBJECTIONABLE_CONTENT_MESSAGE };
     }
     const payload = {
       ...input,
@@ -1014,7 +1136,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       const { db } = getFirebase();
       const accountSnapshot = await getDoc(doc(db, 'users', user.id));
       if (!accountSnapshot.exists()) {
-        return { error: 'Your Firestore account profile is missing. Create /users/' + user.id + ' with role set to "employer", then sign out and back in.' };
+        return { error: 'Your account profile could not be found. Sign out and back in, then try again.' };
       }
 
       const account = accountSnapshot.data();
@@ -1022,8 +1144,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
         return { error: 'This account has been disabled and cannot post jobs.' };
       }
       if (account.role !== 'employer') {
-        const storedRole = typeof account.role === 'string' ? `"${account.role}"` : 'missing';
-        return { error: `Your Firestore account role is ${storedRole}. It must be exactly "employer" (lowercase) to post jobs.` };
+        return { error: 'Only customer accounts can post jobs.' };
       }
 
       const ref = await addDoc(collection(db, 'jobs'), payload);
@@ -1034,7 +1155,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   };
 
   const requestEmergencyMatch = async (jobId: string) => {
-    if (!user || user.role !== 'employer') return 'Only the job owner can request emergency matching.';
+    if (!user || user.role !== 'employer') return 'Only the customer can request urgent matching.';
     if (mode === 'demo') {
       updateDemo((d) => {
         const job = d.jobs.find((item) => item.id === jobId);
@@ -1061,7 +1182,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
           ...(selected ? { emergencyRequestedProviderId: selected.id, emergencyRequestExpiresAtMs: Date.now() + 15 * 60_000 } : {}),
         } : item) };
         if (selected) {
-          next = demoNotify(next, selected.id, 'job', 'Emergency job request', `"${job.title}" needs help nearby. Accept or decline within 15 minutes.`, jobId);
+          next = demoNotify(next, selected.id, 'job', 'Urgent job request', `"${job.title}" needs help nearby. Accept or decline within 15 minutes.`, jobId);
         }
         return next;
       });
@@ -1082,13 +1203,28 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     if (mode === 'demo') {
       const job = jobs.find((item) => item.id === jobId);
       if (!job || job.emergencyRequestedProviderId !== user.id || job.emergencyRequestStatus !== 'pending') {
-        return { error: 'This emergency request is no longer available.' };
+        return { error: 'This urgent request is no longer available.' };
       }
       if (response === 'decline') {
         updateDemo((d) => ({ ...d, jobs: d.jobs.map((item) => item.id === jobId ? { ...item, emergencyRequestStatus: 'declined' } : item) }));
         return {};
       }
-      return acceptJob(jobId);
+      const chatId = chatIdForJob(jobId, user.id);
+      const now = Date.now();
+      const text = `${user.name} accepted the urgent request. Discuss details and agree on a quote.`;
+      updateDemo((d) => demoNotify(
+        demoOpenChat(
+          {
+            ...d,
+            jobs: d.jobs.map((item) => item.id === jobId
+              ? { ...item, employeeId: user.id, employeeName: user.name, status: 'negotiating' as const, emergencyRequestStatus: 'accepted' as const }
+              : item),
+          },
+          job, user.id, user.name, user.id, text, now,
+        ),
+        job.employerId, 'job', 'Urgent request accepted', `${user.name} accepted "${job.title}".`, jobId, chatId,
+      ));
+      return { chatId };
     }
     try {
       const { app } = getFirebase();
@@ -1107,7 +1243,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       return `Keep special requirements under ${MAX_SPECIAL_REQUIREMENTS_LENGTH} characters.`;
     }
     const job = jobs.find((item) => item.id === jobId);
-    if (!job || job.employerId !== user.id) return 'Only the job owner can edit special requirements.';
+    if (!job || job.employerId !== user.id) return 'Only the customer can edit special requirements.';
     if (job.status !== 'open') return 'Special requirements can only be edited while the job is open.';
     if (mode === 'demo') {
       updateDemo((d) => ({
@@ -1214,7 +1350,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     return urls;
   };
 
-  // Employer-only: attaches "before" photos showing the work that needs to
+  // Customer-only: attaches "before" photos showing the work that needs to
   // be done. Appends to any existing set (capped at MAX_JOB_PHOTOS) rather
   // than replacing it, so re-adding photos after the first save doesn't
   // silently drop earlier ones.
@@ -1274,88 +1410,250 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const acceptJob = async (jobId: string) => {
-    if (!user) return { error: 'Please sign in first.' };
-    if (user.role !== 'provider') return { error: 'Only service providers can accept jobs.' };
+  /** Demo mode: opens (or reuses) the conversation for a matched pair. */
+  const demoOpenChat = (
+    d: DemoDb, job: Job, providerId: string, providerName: string, senderId: string, text: string, now: number,
+  ): DemoDb => {
+    const chatId = chatIdForJob(job.id, providerId);
+    const message: ChatMessage = {
+      id: rid('m'), senderId, senderName: senderId === providerId ? providerName : job.employerName, text, kind: 'system', createdAtMs: now,
+    };
+    if (d.chats.some((c) => c.id === chatId)) return demoChatUpdate(d, chatId, message);
+    return {
+      ...d,
+      chats: [
+        {
+          id: chatId,
+          jobId: job.id,
+          jobTitle: job.title,
+          participants: [job.employerId, providerId],
+          participantNames: { [job.employerId]: job.employerName, [providerId]: providerName },
+          lastMessage: text,
+          lastMessageAtMs: now,
+          lastSenderId: senderId,
+          lastReadAt: { [senderId]: now },
+          createdAtMs: now,
+          messages: [message],
+        },
+        ...d.chats,
+      ],
+    };
+  };
+
+  const submitOffer = async (jobId: string, breakdown: QuoteBreakdown, note: string) => {
+    if (!user) return 'Please sign in first.';
+    if (user.role !== 'provider') return 'Only service providers can send quotes.';
     const job = jobs.find((j) => j.id === jobId);
-    if (!job) return { error: 'This job no longer exists.' };
-    if (job.status !== 'open') return { error: 'This job was already taken by another provider.' };
-    if (job.emergency) return { error: 'Emergency jobs can only be accepted through the direct request.' };
-    if (job.employerId === user.id) return { error: 'You cannot accept your own job.' };
+    if (!job || job.status !== 'open') return 'This job is no longer taking quotes.';
+    if (job.employerId === user.id) return 'You cannot quote on your own job.';
+    if (requiresLicense(job.category) && user.licenseStatus !== 'licensed') {
+      return `${job.category} work needs a license in most states. Add your license in Edit profile to quote on this job.`;
+    }
+    const amounts = [breakdown.labor, breakdown.materials, breakdown.expectedHours, breakdown.extraFees];
+    if (amounts.some((n) => !Number.isFinite(n) || n < 0)) return 'Amounts must be zero or more.';
+    const price = quoteTotal(breakdown);
+    if (price <= 0) return 'The quote total must be greater than zero.';
+    if (price > 1_000_000) return 'That total is too large. Check the amounts.';
+    const cleanNote = note.trim();
+    if (cleanNote.length > MAX_OFFER_NOTE_LENGTH) return `Keep your note under ${MAX_OFFER_NOTE_LENGTH} characters.`;
+    if (hasObjectionableContent(cleanNote)) return OBJECTIONABLE_CONTENT_MESSAGE;
 
-    const chatId = chatIdForJob(jobId);
     const now = Date.now();
-    const sysText = `${user.name} accepted the job. Discuss the details and agree on a quote.`;
-
+    const offer = {
+      jobId,
+      providerId: user.id,
+      providerName: user.name,
+      price,
+      breakdown,
+      note: cleanNote,
+      createdAtMs: myOffers[jobId]?.createdAtMs ?? now,
+      updatedAtMs: now,
+    };
     if (mode === 'demo') {
       updateDemo((d) => {
-        let next: DemoDb = {
-          ...d,
-          jobs: d.jobs.map((j) =>
-            j.id === jobId ? { ...j, employeeId: user.id, employeeName: user.name, status: 'negotiating' as const } : j,
-          ),
-        };
-        if (!next.chats.some((c) => c.id === chatId)) {
-          next = {
-            ...next,
-            chats: [
-              {
-                id: chatId,
-                jobId,
-                jobTitle: job.title,
-                participants: [job.employerId, user.id],
-                participantNames: { [job.employerId]: job.employerName, [user.id]: user.name },
-                lastMessage: sysText,
-                lastMessageAtMs: now,
-                lastSenderId: user.id,
-                lastReadAt: { [user.id]: now },
-                createdAtMs: now,
-                messages: [
-                  { id: rid('m'), senderId: user.id, senderName: user.name, text: sysText, kind: 'system', createdAtMs: now },
-                ],
-              },
-              ...next.chats,
-            ],
-          };
-        }
-        return demoNotify(next, job.employerId, 'job', 'Provider accepted your job', `${user.name} accepted "${job.title}". Open the chat to agree on a quote.`, jobId, chatId);
+        const others = (d.offers[jobId] ?? []).filter((item) => item.providerId !== user.id);
+        const offers = [...others, { ...offer, id: user.id }];
+        return demoNotify(
+          { ...d, offers: { ...d.offers, [jobId]: offers }, jobs: d.jobs.map((j) => (j.id === jobId ? { ...j, offerCount: offers.length } : j)) },
+          job.employerId, 'quote', 'New quote received', `${user.name} quoted ${formatUsd(price)} for "${job.title}".`, jobId,
+        );
       });
-      return { chatId };
+      return null;
     }
-
     try {
       const { db } = getFirebase();
-      await setDoc(
-        doc(db, 'chats', chatId),
-        {
+      await setDoc(doc(db, 'jobs', jobId, 'offers', user.id), offer);
+      return null;
+    } catch (e) {
+      return friendlyError(e);
+    }
+  };
+
+  const withdrawOffer = async (jobId: string) => {
+    if (!user) return 'Please sign in first.';
+    if (mode === 'demo') {
+      updateDemo((d) => {
+        const offers = (d.offers[jobId] ?? []).filter((item) => item.providerId !== user.id);
+        return { ...d, offers: { ...d.offers, [jobId]: offers }, jobs: d.jobs.map((j) => (j.id === jobId ? { ...j, offerCount: offers.length } : j)) };
+      });
+      return null;
+    }
+    try {
+      const { db } = getFirebase();
+      await deleteDoc(doc(db, 'jobs', jobId, 'offers', user.id));
+      return null;
+    } catch (e) {
+      return friendlyError(e);
+    }
+  };
+
+  const hireProvider = async (jobId: string, offer: JobOffer) => {
+    if (!user) return { error: 'Please sign in first.' };
+    const job = jobs.find((j) => j.id === jobId);
+    if (!job || job.employerId !== user.id) return { error: 'Only the customer can hire for this job.' };
+    if (job.status !== 'open') return { error: 'This job already has a provider.' };
+
+    const now = Date.now();
+    const text = `${user.name} accepted ${offer.providerName}'s quote. Job confirmed at ${formatUsd(offer.price)}.`;
+    const match = {
+      employeeId: offer.providerId,
+      employeeName: offer.providerName,
+      status: 'accepted' as const,
+      proposedPrice: offer.price,
+      agreedPrice: offer.price,
+      quoteBreakdown: offer.breakdown,
+      quoteBy: offer.providerId,
+      employerQuoteAccepted: true,
+      employeeQuoteAccepted: true,
+      platformFee: round2(offer.price * PLATFORM_FEE_RATE),
+    };
+    if (mode === 'demo') {
+      const demoChat = chatIdForJob(jobId, offer.providerId);
+      updateDemo((d) => demoNotify(
+        demoOpenChat({ ...d, jobs: d.jobs.map((j) => (j.id === jobId ? { ...j, ...match } : j)) }, job, offer.providerId, offer.providerName, user.id, text, now),
+        offer.providerId, 'job', 'You got the job', `${user.name} accepted your quote for "${job.title}".`, jobId, demoChat,
+      ));
+      return { chatId: demoChat };
+    }
+    try {
+      const { db } = getFirebase();
+      const existing = chats.find((c) => c.jobId === jobId && c.participants.includes(offer.providerId));
+      const chatId = existing?.id ?? chatIdForJob(jobId, offer.providerId);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'jobs', jobId), match);
+      if (!existing) {
+        batch.set(doc(db, 'chats', chatId), {
           jobId,
           jobTitle: job.title,
-          participants: [job.employerId, user.id],
-          participantNames: { [job.employerId]: job.employerName, [user.id]: user.name },
-          lastMessage: sysText,
+          participants: [job.employerId, offer.providerId],
+          participantNames: { [job.employerId]: job.employerName, [offer.providerId]: offer.providerName },
+          lastMessage: text,
           lastMessageAtMs: now,
           lastSenderId: user.id,
           lastReadAt: { [user.id]: now },
           createdAtMs: now,
-        },
-        { merge: true },
-      );
-      await addDoc(collection(db, 'chats', chatId, 'messages'), {
-        senderId: user.id,
-        senderName: user.name,
-        text: sysText,
-        kind: 'system',
-        createdAtMs: now,
-      });
-      await updateDoc(doc(db, 'jobs', jobId), {
-        employeeId: user.id,
-        employeeName: user.name,
-        status: 'negotiating',
-      });
-      await fbNotify(job.employerId, 'job', 'Provider accepted your job', `${user.name} accepted "${job.title}". Open the chat to agree on a quote.`, jobId, chatId);
+        });
+      }
+      await batch.commit();
+      await sendChatUpdate(chatId, { senderId: user.id, senderName: user.name, text, kind: 'system', createdAtMs: now }).catch(() => undefined);
       return { chatId };
     } catch (e) {
       return { error: friendlyError(e) };
+    }
+  };
+
+  const releaseJob = async (jobId: string) => {
+    if (!user) return 'Please sign in first.';
+    const job = jobs.find((j) => j.id === jobId);
+    if (!job || (job.employerId !== user.id && job.employeeId !== user.id)) return 'Only the people on this job can end it.';
+    if (job.status !== 'negotiating' && job.status !== 'accepted') return 'This job cannot be reopened.';
+    if (job.paymentStatus === 'paid') return 'This job is marked paid. Mark it refunded first if the payment was returned.';
+
+    const now = Date.now();
+    const chatId = jobChatId(job);
+    const status = job.emergency ? 'emergency_pending' as const : 'open' as const;
+    const text = `${user.name} ended this match. The job is open again.`;
+    if (mode === 'demo') {
+      updateDemo((d) => {
+        const next = {
+          ...d,
+          jobs: d.jobs.map((j) => (j.id === jobId ? {
+            ...j,
+            status,
+            paymentStatus: 'pending' as const,
+            releasedBy: user.id,
+            employeeId: undefined,
+            employeeName: undefined,
+            proposedPrice: undefined,
+            agreedPrice: undefined,
+            quoteBreakdown: undefined,
+            quoteBy: undefined,
+            platformFee: undefined,
+            employerQuoteAccepted: false,
+            employeeQuoteAccepted: false,
+            ...(j.emergency ? { emergencyRequestStatus: 'declined' as const, emergencyRequestedProviderId: undefined, emergencyRequestExpiresAtMs: undefined } : {}),
+          } : j)),
+        };
+        return demoChatUpdate(next, chatId, { id: rid('m'), senderId: user.id, senderName: user.name, text, kind: 'system', createdAtMs: now });
+      });
+      return null;
+    }
+    try {
+      const { db } = getFirebase();
+      await updateDoc(doc(db, 'jobs', jobId), {
+        status,
+        paymentStatus: 'pending',
+        releasedBy: user.id,
+        employeeId: deleteField(),
+        employeeName: deleteField(),
+        proposedPrice: deleteField(),
+        agreedPrice: deleteField(),
+        quoteBreakdown: deleteField(),
+        quoteBy: deleteField(),
+        platformFee: deleteField(),
+        employerQuoteAccepted: false,
+        employeeQuoteAccepted: false,
+        ...(job.emergency
+          ? { emergencyRequestStatus: 'declined', emergencyRequestedProviderId: deleteField(), emergencyRequestExpiresAtMs: deleteField() }
+          : {}),
+      });
+      // The match is already ended; a failed chat note must not look like an error.
+      await sendChatUpdate(chatId, { senderId: user.id, senderName: user.name, text, kind: 'system', createdAtMs: now }).catch(() => undefined);
+      return null;
+    } catch (e) {
+      return friendlyError(e);
+    }
+  };
+
+  const cancelJob = async (jobId: string) => {
+    if (!user) return 'Please sign in first.';
+    const job = jobs.find((j) => j.id === jobId);
+    if (!job || job.employerId !== user.id) return 'Only the customer can cancel this job.';
+    if (job.status === 'completed' || job.status === 'cancelled') return 'This job is already closed.';
+    if (job.paymentStatus === 'paid') return 'This job is marked paid. Mark it refunded first if the payment was returned.';
+
+    const now = Date.now();
+    const text = `${user.name} cancelled this job.`;
+    if (mode === 'demo') {
+      updateDemo((d) => {
+        const next = { ...d, jobs: d.jobs.map((j) => (j.id === jobId ? { ...j, status: 'cancelled' as const, cancelledAtMs: now } : j)) };
+        if (!job.employeeId) return next;
+        return demoNotify(
+          demoChatUpdate(next, jobChatId(job), { id: rid('m'), senderId: user.id, senderName: user.name, text, kind: 'system', createdAtMs: now }),
+          job.employeeId, 'job', 'Job cancelled', `${user.name} cancelled "${job.title}".`, jobId,
+        );
+      });
+      return null;
+    }
+    try {
+      const { db } = getFirebase();
+      await updateDoc(doc(db, 'jobs', jobId), { status: 'cancelled', cancelledAtMs: now });
+      if (job.employeeId) {
+        await sendChatUpdate(jobChatId(job), { senderId: user.id, senderName: user.name, text, kind: 'system', createdAtMs: now }).catch(() => undefined);
+      }
+      return null;
+    } catch (e) {
+      return friendlyError(e);
     }
   };
 
@@ -1440,13 +1738,13 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     if (!job) return 'This job no longer exists.';
     if (job.employerId !== user.id && job.employeeId !== user.id) return 'Only the job participants can send a quote.';
     if (job.status === 'accepted') return 'A quote was already agreed. Decline it first to renegotiate.';
-    if (job.status === 'completed') return 'This job is already completed.';
+    if (job.status !== 'negotiating') return 'This job is not open for a new quote.';
     const total = quoteTotal(breakdown);
     if (total <= 0) return 'The quote total must be greater than zero.';
 
     const isEmployer = job.employerId === user.id;
     const now = Date.now();
-    const chatId = chatIdForJob(jobId);
+    const chatId = jobChatId(job);
     const quoteMessage: ChatMessage = {
       id: rid('m'),
       senderId: user.id,
@@ -1528,7 +1826,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     const agreedPrice = job.proposedPrice;
     const platformFee = round2(agreedPrice * PLATFORM_FEE_RATE);
     const now = Date.now();
-    const chatId = chatIdForJob(jobId);
+    const chatId = jobChatId(job);
     const otherId = isEmployer ? job.employeeId : job.employerId;
     const sysText = bothAccepted
       ? `Quote accepted by both sides. Job confirmed at ${formatUsd(agreedPrice)}.`
@@ -1613,7 +1911,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     if (job.status === 'accepted' || job.status === 'completed') return 'This quote was already agreed.';
 
     const now = Date.now();
-    const chatId = chatIdForJob(jobId);
+    const chatId = jobChatId(job);
     const sysText = `${user.name} declined the quote. Discuss and send an updated one.`;
     const otherId = job.employerId === user.id ? job.employeeId : job.employerId;
 
@@ -1671,10 +1969,10 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     if (!user) return 'Please sign in first.';
     const job = jobs.find((j) => j.id === jobId);
     if (!job) return 'This job no longer exists.';
-    if (job.employerId !== user.id) return 'Only the employer can update payment.';
+    if (job.employerId !== user.id) return 'Only the customer can update payment.';
 
     const now = Date.now();
-    const chatId = chatIdForJob(jobId);
+    const chatId = jobChatId(job);
     const label = status === 'paid' ? 'paid' : 'refunded';
     const sysText = `Payment marked as ${label}${job.agreedPrice ? ` (${formatUsd(job.agreedPrice)})` : ''}.`;
 
@@ -1716,11 +2014,11 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     if (!user) return 'Please sign in first.';
     const job = jobs.find((j) => j.id === jobId);
     if (!job) return 'This job no longer exists.';
-    if (job.employerId !== user.id) return 'Only the employer can mark a job complete.';
+    if (job.employerId !== user.id) return 'Only the customer can mark a job complete.';
     if (job.status !== 'accepted') return 'A job can be completed only after a quote is agreed.';
 
     const now = Date.now();
-    const chatId = chatIdForJob(jobId);
+    const chatId = jobChatId(job);
     const sysText = 'Job marked as completed. Both sides can now leave a review.';
 
     if (mode === 'demo') {
@@ -1765,6 +2063,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     if (job.employerId !== user.id && job.employeeId !== user.id) return 'Only the job participants can leave a review.';
     if (job.reviewedBy.includes(user.id)) return 'You already reviewed this job.';
     if (input.rating < 1 || input.rating > 5) return 'Please choose a star rating.';
+    if (hasObjectionableContent(input.comment)) return OBJECTIONABLE_CONTENT_MESSAGE;
 
     const isEmployer = job.employerId === user.id;
     const targetUserId = isEmployer ? job.employeeId : job.employerId;
@@ -1836,7 +2135,9 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
   // ---- Chat operations --------------------------------------------------------
   const sendMessage = async (chatId: string, text: string) => {
     const clean = text.trim();
-    if (!clean || !user) return;
+    if (!clean || !user) return null;
+    if (clean.length > 2000) return 'Keep messages under 2,000 characters.';
+    if (hasObjectionableContent(clean)) return OBJECTIONABLE_CONTENT_MESSAGE;
     const message: ChatMessage = {
       id: rid('m'),
       senderId: user.id,
@@ -1847,7 +2148,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
     };
     if (mode === 'demo') {
       updateDemo((d) => demoChatUpdate(d, chatId, message));
-      return;
+      return null;
     }
     try {
       await sendChatUpdate(chatId, {
@@ -1857,8 +2158,10 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
         kind: 'text',
         createdAtMs: message.createdAtMs,
       });
-    } catch {
-      // Surface-level failure is visible (message won't appear).
+      return null;
+    } catch (e) {
+      const code = String((e as { code?: unknown })?.code ?? '');
+      return code.includes('permission-denied') ? 'This person is not accepting messages from you.' : friendlyError(e);
     }
   };
 
@@ -1981,8 +2284,8 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
 
   const startDirectChat = async (providerId: string): Promise<{ chatId?: string; error?: string }> => {
     if (!user) return { error: 'Please sign in first.' };
-    // Only employers may initiate direct chats with providers.
-    if (user.role !== 'employer') return { error: 'Only employers can message providers directly.' };
+    // Only customers may initiate direct chats with providers.
+    if (user.role !== 'employer') return { error: 'Only customers can message providers directly.' };
     // Prevent self-chat.
     if (providerId === user.id) return { error: 'Cannot start a chat with yourself.' };
     // Respect blocked users.
@@ -2099,6 +2402,23 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       clean.availabilityUpdatedAtMs = Date.now();
       clean.availabilityTimezoneOffsetMinutes = new Date().getTimezoneOffset();
     }
+    const credentialsChanged = patch.licenseStatus !== undefined || patch.insured !== undefined;
+    if (credentialsChanged) {
+      const licensed = patch.licenseStatus === 'licensed';
+      clean.licenseStatus = patch.licenseStatus;
+      clean.licenseNumber = licensed ? (patch.licenseNumber ?? '').trim() : '';
+      clean.licenseState = licensed ? (patch.licenseState ?? '').trim().toUpperCase() : '';
+      clean.insured = Boolean(patch.insured);
+      clean.credentialsCertifiedAtMs = Date.now();
+    }
+    if (user.role === 'provider' && (credentialsChanged || patch.categories !== undefined)) {
+      const proposed = { ...user, ...clean } as SessionUser;
+      const problem = credentialsError(proposed, proposed.categories);
+      if (problem) return problem;
+    }
+    if (hasObjectionableContent(patch.name, patch.workArea, patch.bio, patch.companyInfo, patch.priceRange, patch.availability)) {
+      return OBJECTIONABLE_CONTENT_MESSAGE;
+    }
     if (patch.areaCoordinates !== undefined) {
       clean.areaCoordinates = patch.areaCoordinates ?? deleteField();
     }
@@ -2141,6 +2461,11 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
         'availabilityTimezoneOffsetMinutes',
         'availability',
         'areaCoordinates',
+        'licenseStatus',
+        'licenseNumber',
+        'licenseState',
+        'insured',
+        'credentialsCertifiedAtMs',
       ]);
       const publicChanges = Object.fromEntries(Object.entries(clean).filter(([key]) => publicKeys.has(key)));
       const batch = writeBatch(db);
@@ -2149,6 +2474,14 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
         // set(..., merge) also repairs the public profile of accounts created
         // before this privacy split was introduced.
         batch.set(doc(db, 'publicProfiles', user.id), { ...publicProfileDoc(user), ...publicChanges }, { merge: true });
+      }
+      if (credentialsChanged) {
+        batch.set(doc(collection(db, 'legalRecords')), legalRecord(user.id, 'credentials', {
+          licenseStatus: clean.licenseStatus,
+          licenseNumber: clean.licenseNumber,
+          licenseState: clean.licenseState,
+          insured: clean.insured,
+        }));
       }
       await batch.commit();
       return null;
@@ -2184,12 +2517,15 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       emailVerified: mode === 'demo' || !EMAIL_VERIFICATION_REQUIRED ? true : emailVerified,
       hasPasswordAuth,
       needsRole,
+      needsTerms: Boolean(user && user.termsVersion !== TERMS_VERSION),
       jobs,
+      myOffers,
       jobFitFilters,
       setJobFitFilters,
       clearJobFitFilters: () => setJobFitFilters(EMPTY_JOB_FIT_FILTERS),
       chats,
       notifications,
+      demoOffers: demoDb?.offers ?? {},
       unreadNotificationCount,
       unreadMessageCount,
       registerWithEmail,
@@ -2197,6 +2533,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       loginWithGoogleIdToken,
       loginWithGooglePopup,
       completeRoleSelection,
+      acceptTerms,
       resetPassword,
       sendVerificationEmail,
       refreshEmailVerification,
@@ -2210,9 +2547,13 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       getJobPhotos,
       addBeforePhotos,
       addAfterPhotos,
-      acceptJob,
-    requestEmergencyMatch,
-    respondToEmergencyRequest,
+      submitOffer,
+      withdrawOffer,
+      hireProvider,
+      releaseJob,
+      cancelJob,
+      requestEmergencyMatch,
+      respondToEmergencyRequest,
       toggleSaved,
       toggleSavedProvider,
       proposeQuote,
@@ -2234,7 +2575,7 @@ export function ServiceAppProvider({ children }: { children: ReactNode }) {
       saveAvatar,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mode, ready, authBusy, user, needsRole, jobs, jobFitFilters, chats, notifications, unreadNotificationCount, unreadMessageCount, demoDb, fbNotifs],
+    [mode, ready, authBusy, user, needsRole, jobs, myOffers, jobFitFilters, chats, notifications, unreadNotificationCount, unreadMessageCount, demoDb, fbNotifs],
   );
 
   return <ServiceAppContext.Provider value={value}>{children}</ServiceAppContext.Provider>;
@@ -2244,6 +2585,37 @@ export function useServiceApp() {
   const context = useContext(ServiceAppContext);
   if (!context) throw new Error('useServiceApp must be used inside ServiceAppProvider');
   return context;
+}
+
+/**
+ * Quotes on one job, cheapest first. Only the job's customer may read them all,
+ * so pass `enabled: false` for everyone else.
+ */
+export function useJobOffers(jobId: string | undefined, enabled: boolean) {
+  const { mode, demoOffers } = useServiceApp();
+  const [remote, setRemote] = useState<JobOffer[]>([]);
+  const [loading, setLoading] = useState(mode === 'firebase');
+
+  useEffect(() => {
+    if (mode !== 'firebase' || !jobId || !enabled) {
+      setRemote([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const { db } = getFirebase();
+    return onSnapshot(
+      collection(db, 'jobs', jobId, 'offers'),
+      (snap) => {
+        setRemote(snap.docs.map((d) => mapOffer(d.id, d.data())));
+        setLoading(false);
+      },
+      () => setLoading(false),
+    );
+  }, [mode, jobId, enabled]);
+
+  const offers = mode === 'demo' ? (enabled && jobId ? demoOffers[jobId] ?? [] : []) : remote;
+  return { offers: [...offers].sort((a, b) => a.price - b.price), loading };
 }
 
 /**

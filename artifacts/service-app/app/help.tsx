@@ -1,51 +1,59 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { Card, HeaderBar, Screen } from '@/components/AppPrimitives';
+import { Card, GhostButton, HeaderBar, Screen } from '@/components/AppPrimitives';
 import { useColors } from '@/hooks/useColors';
+import { APP_NAME, type LegalDocumentId, OPERATOR } from '@/lib/legal';
 
 const FAQS: { icon: keyof typeof Ionicons.glyphMap; q: string; a: string }[] = [
   {
     icon: 'people-outline',
     q: 'How does the app work?',
-    a: 'Employers post jobs with a price offer. Service providers browse open jobs and accept the ones they want. Both sides then chat, agree on a final quote, and the job is confirmed. When the work is done, the employer marks it completed and both sides review each other.',
+    a: 'Customers post a job for free. Local providers send private quotes. The customer compares prices, reviews and licenses, then chooses one. When the work is done, both sides can leave a review.',
   },
   {
     icon: 'clipboard-outline',
-    q: 'Posting a job (employers)',
-    a: 'Tap "Post a job", pick a category, describe the work, and set your price offer and preferred time. Your job appears to providers right away. When a provider accepts, a conversation opens automatically.',
+    q: 'Posting a job (customers)',
+    a: 'Tap "Post a job", pick a category, describe the work, and add your budget, preferred time and photos. Providers can quote right away. You are never committed until you choose a quote.',
   },
   {
     icon: 'hammer-outline',
-    q: 'Accepting jobs (providers)',
-    a: "Browse open jobs on the Jobs tab and tap one to see details. Accepting a job is free and simply opens a chat with the employer — you're not committed until you both accept a quote.",
+    q: 'Winning jobs (providers)',
+    a: 'Browse open jobs and tap "Send a quote". It is free, with no lead fees and no commission. Only the customer sees your price. You can change or withdraw your quote until they choose it. Plumbing, electrical and pest control jobs need a license number on your profile.',
   },
   {
     icon: 'pricetag-outline',
-    q: 'Quotes and agreement',
-    a: 'Inside the chat, either side can send a quote with a breakdown: labor, materials, expected hours, and extra fees. A job is confirmed only when BOTH sides accept the same quote. Until then, you can send new quotes or decline.',
+    q: 'Changing or cancelling',
+    a: 'Until a job is marked paid, either side can end the match from the job screen and the job opens up for new quotes. Customers can also cancel a job completely. We tell the other person right away.',
   },
   {
     icon: 'cash-outline',
     q: 'Payments and fees',
-    a: 'Payment happens directly between you — cash or bank transfer — after the work is done. The app charges providers a 5% platform fee on the agreed price. Employers pay exactly the agreed price, nothing more. The employer marks the payment as paid in the job screen so both sides have a record.',
+    a: `Customers pay providers directly. ${APP_NAME} does not handle the money and takes no cut. Use a payment method you can trace, avoid paying in full up front, and never pay with gift cards, wire transfers or cryptocurrency.`,
   },
   {
     icon: 'star-outline',
     q: 'Reviews',
-    a: 'After a job is completed, both sides can rate each other from 1 to 5 stars, add detail ratings for communication, quality, and punctuality, and leave a short comment. Reviews appear on profiles and help everyone choose who to work with.',
+    a: 'After a job is completed, both sides can rate each other and leave a comment. Only the two people on the job can review it. Honest negative reviews are welcome and are not removed for being negative.',
   },
   {
     icon: 'shield-checkmark-outline',
     q: 'Staying safe',
-    a: "Keep conversations in the app so there's a record. Agree on the price with a quote before work starts. If someone behaves badly, use Report on their profile or in the chat — and Block to stop them from contacting you. Blocked users' jobs are hidden from you.",
+    a: `${APP_NAME} does not verify licenses, insurance, identity or criminal history. License details are what providers tell us, so check them with your state licensing board. Keep messages in the app. Use Report on any profile or chat if something is wrong, and Block to stop someone from messaging you. In danger? Call 911.`,
   },
   {
     icon: 'notifications-outline',
     q: 'Notifications',
-    a: 'You get in-app notifications when a provider accepts your job, when a quote arrives or is accepted, when a job is completed, and when you receive a review. You can turn quote notifications off in your profile.',
+    a: 'We notify you about new quotes, when a quote is chosen, when a job changes, and when you get a review. You can turn quote notifications off in your profile.',
   },
+];
+
+const DOCUMENTS: ReadonlyArray<readonly [LegalDocumentId, string]> = [
+  ['safety', 'Hiring and working safely'],
+  ['guidelines', 'Community Guidelines'],
+  ['terms', 'Terms of Service'],
+  ['privacy', 'Privacy Policy'],
 ];
 
 function FaqItem({ icon, q, a }: { icon: keyof typeof Ionicons.glyphMap; q: string; a: string }) {
@@ -53,7 +61,14 @@ function FaqItem({ icon, q, a }: { icon: keyof typeof Ionicons.glyphMap; q: stri
   const [open, setOpen] = useState(false);
   return (
     <Card style={{ marginBottom: 10, gap: 0 }}>
-      <Pressable onPress={() => setOpen((o) => !o)} style={styles.faqHeader} testID={`faq-${q.slice(0, 12)}`}>
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        style={styles.faqHeader}
+        testID={`faq-${q.slice(0, 12)}`}
+        accessibilityRole="button"
+        accessibilityLabel={q}
+        accessibilityState={{ expanded: open }}
+      >
         <View style={[styles.faqIcon, { backgroundColor: colors.primarySoft }]}>
           <Ionicons name={icon} size={15} color={colors.primary} />
         </View>
@@ -80,10 +95,31 @@ export default function HelpScreen() {
         {FAQS.map((f) => (
           <FaqItem key={f.q} {...f} />
         ))}
+        <View style={{ gap: 8, marginBottom: 14, marginTop: 6 }}>
+          {DOCUMENTS.map(([doc, label]) => (
+            <GhostButton
+              key={doc}
+              label={label}
+              testID={`help-${doc}`}
+              onPress={() => router.push({ pathname: '/legal/[doc]', params: { doc } })}
+            />
+          ))}
+        </View>
         <Card style={{ gap: 6, alignItems: 'center' }}>
-          <Text style={[styles.contactTitle, { color: colors.foreground }]}>Still stuck?</Text>
+          <Text style={[styles.contactTitle, { color: colors.foreground }]}>Contact us</Text>
+          {OPERATOR.contactEmail ? (
+            <Text
+              accessibilityRole="link"
+              onPress={() => void Linking.openURL(`mailto:${OPERATOR.contactEmail}`)}
+              style={[styles.contactTitle, { color: colors.primary, textDecorationLine: 'underline' }]}
+            >
+              {OPERATOR.contactEmail}
+            </Text>
+          ) : (
+            <Text style={[styles.contactBody, { color: colors.mutedForeground }]}>Contact email not set yet.</Text>
+          )}
           <Text style={[styles.contactBody, { color: colors.mutedForeground }]}>
-            Report a problem from any profile or conversation and our team will take a look.
+            To report a person or message, use Report on their profile or in the conversation.
           </Text>
         </Card>
       </ScrollView>

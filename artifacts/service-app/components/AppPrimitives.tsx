@@ -46,14 +46,14 @@ export function HeaderBar({
   return (
     <View style={[styles.headerBar, { paddingTop: insets.top + 10, backgroundColor: colors.card, borderBottomColor: colors.border }]}>
       {onBack ? (
-        <Pressable onPress={onBack} hitSlop={10} style={styles.headerBack} testID="header-back">
+        <Pressable onPress={onBack} hitSlop={10} style={styles.headerBack} testID="header-back" accessibilityRole="button" accessibilityLabel="Go back">
           <Ionicons name="chevron-back" size={24} color={colors.primary} />
         </Pressable>
       ) : (
         <View style={styles.headerBack} />
       )}
       <View style={styles.headerCenter}>
-        <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.foreground }]}>{title}</Text>
+        <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: colors.foreground }]}>{title}</Text>
         {subtitle ? (
           <Text numberOfLines={1} style={[styles.headerSubtitle, { color: colors.mutedForeground }]}>{subtitle}</Text>
         ) : null}
@@ -63,18 +63,18 @@ export function HeaderBar({
   );
 }
 
-export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+export function Card({ children, style, testID }: { children: ReactNode; style?: StyleProp<ViewStyle>; testID?: string }) {
   const colors = useColors();
-  return <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }, style]}>{children}</View>;
+  return <View testID={testID} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }, style]}>{children}</View>;
 }
 
 export function SectionTitle({ title, action, onAction }: { title: string; action?: string; onAction?: () => void }) {
   const colors = useColors();
   return (
     <View style={styles.sectionHeader}>
-      <Text style={[styles.sectionTitle, { color: colors.foreground }]}>{title}</Text>
+      <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.foreground }]}>{title}</Text>
       {action ? (
-        <Pressable onPress={onAction} hitSlop={10}>
+        <Pressable onPress={onAction} hitSlop={10} accessibilityRole="button" accessibilityLabel={`${title}: ${action}`}>
           <Text style={[styles.sectionAction, { color: colors.primary }]}>{action}</Text>
         </Pressable>
       ) : null}
@@ -143,6 +143,9 @@ export function PrimaryButton({
       onPress={onPress}
       disabled={disabled || loading}
       testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: disabled || loading, busy: loading }}
       style={({ pressed }) => [
         styles.primaryButton,
         { backgroundColor: colors.primary, opacity: disabled ? 0.45 : pressed ? 0.78 : 1 },
@@ -182,6 +185,8 @@ export function GhostButton({
     <Pressable
       onPress={onPress}
       testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
       style={({ pressed }) => [styles.ghostButton, { borderColor: colors.border, opacity: pressed ? 0.65 : 1 }, style]}
     >
       {icon ? <Ionicons name={icon} size={17} color={tint} /> : null}
@@ -211,6 +216,7 @@ export function Field({
       >
         {icon ? <Ionicons name={icon} size={18} color={colors.mutedForeground} style={multiline ? styles.fieldIconTop : undefined} /> : null}
         <TextInput
+          accessibilityLabel={label ?? props.placeholder}
           {...props}
           multiline={multiline}
           testID={testID}
@@ -218,7 +224,7 @@ export function Field({
           style={[styles.fieldInput, { color: colors.foreground }, multiline ? styles.fieldInputMultiline : null]}
         />
       </View>
-      {error ? <Text style={[styles.fieldError, { color: colors.destructive }]}>{error}</Text> : null}
+      {error ? <Text accessibilityLiveRegion="polite" style={[styles.fieldError, { color: colors.destructive }]}>{error}</Text> : null}
     </View>
   );
 }
@@ -227,10 +233,11 @@ export function StatusBadge({ status }: { status: JobStatus | string }) {
   const colors = useColors();
   const map: Record<string, { label: string; bg: string; fg: string }> = {
     open: { label: 'Open', bg: colors.primarySoft, fg: colors.primary },
-    emergency_pending: { label: 'Emergency request', bg: colors.destructiveSoft, fg: colors.destructive },
+    emergency_pending: { label: 'Urgent request', bg: colors.destructiveSoft, fg: colors.destructive },
     negotiating: { label: 'Negotiating', bg: colors.warningSoft, fg: colors.warning },
     accepted: { label: 'Confirmed', bg: colors.successSoft, fg: colors.success },
     completed: { label: 'Completed', bg: colors.secondary, fg: colors.mutedForeground },
+    cancelled: { label: 'Cancelled', bg: colors.secondary, fg: colors.mutedForeground },
   };
   const item = map[status] ?? map.open;
   return (
@@ -291,7 +298,11 @@ export function Stars({
 }) {
   const colors = useColors();
   return (
-    <View style={{ flexDirection: 'row', gap: onChange ? 10 : 2, alignItems: 'center' }}>
+    <View
+      style={{ flexDirection: 'row', gap: onChange ? 10 : 2, alignItems: 'center' }}
+      accessible={!onChange}
+      accessibilityLabel={onChange ? undefined : value > 0 ? `Rated ${value.toFixed(1)} out of 5` : 'Not rated yet'}
+    >
       {[1, 2, 3, 4, 5].map((i) => {
         const filled = value >= i - 0.25;
         const half = !filled && value >= i - 0.75;
@@ -299,7 +310,15 @@ export function Stars({
         const color = filled || half ? (muted ? colors.mutedForeground : colors.accent) : colors.input;
         const star = <Ionicons name={name as keyof typeof Ionicons.glyphMap} size={size} color={color} />;
         return onChange ? (
-          <Pressable key={i} onPress={() => onChange(i)} hitSlop={8} testID={`star-${i}`}>
+          <Pressable
+            key={i}
+            onPress={() => onChange(i)}
+            hitSlop={8}
+            testID={`star-${i}`}
+            accessibilityRole="button"
+            accessibilityLabel={`${i} ${i === 1 ? 'star' : 'stars'}`}
+            accessibilityState={{ selected: value === i }}
+          >
             {star}
           </Pressable>
         ) : (

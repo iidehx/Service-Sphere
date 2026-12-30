@@ -13,8 +13,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { Avatar, Card, EmptyState, Screen, Stars } from '@/components/AppPrimitives';
-import { CATEGORIES, CATEGORY_ICONS, PublicProfile, useServiceApp } from '@/context/ServiceAppContext';
+import { CATEGORIES, CATEGORY_ICONS, categoryLabel, PublicProfile, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
+import { credentialsLabel } from '@/lib/trades';
 
 // ---------------------------------------------------------------------------
 // Provider card
@@ -51,6 +52,8 @@ function ProviderCard({
         onPress={onPress}
         style={({ pressed }) => ({ opacity: pressed ? 0.87 : 1 })}
         testID={`provider-card-${profile.id}`}
+        accessibilityRole="button"
+        accessibilityLabel={`View ${profile.name}`}
       >
         {/* Top row: avatar + info + bookmark */}
         <View style={styles.cardTop}>
@@ -60,9 +63,6 @@ function ProviderCard({
               <Text style={[styles.cardName, { color: colors.foreground }]} numberOfLines={1}>
                 {profile.name}
               </Text>
-              {profile.verified ? (
-                <Ionicons name="shield-checkmark" size={14} color={colors.success} />
-              ) : null}
             </View>
             {profile.ratingCount > 0 ? (
               <View style={styles.ratingRow}>
@@ -82,6 +82,7 @@ function ProviderCard({
                 </Text>
               </View>
             ) : null}
+            <Text style={[styles.locationText, { color: colors.mutedForeground }]} numberOfLines={1}>{credentialsLabel(profile)}</Text>
             {/* Availability badge */}
             <View style={[
               styles.availBadge,
@@ -102,7 +103,7 @@ function ProviderCard({
             {profile.categories.slice(0, 4).map((c) => (
               <View key={c} style={[styles.catChip, { backgroundColor: colors.primarySoft }]}>
                 <Ionicons name={CATEGORY_ICONS[c] ?? 'construct'} size={11} color={colors.primary} />
-                <Text style={[styles.catText, { color: colors.primary }]}>{c}</Text>
+                <Text style={[styles.catText, { color: colors.primary }]}>{categoryLabel(c)}</Text>
               </View>
             ))}
             {profile.categories.length > 4 ? (
@@ -135,6 +136,8 @@ function ProviderCard({
             onPress={onToggleSaved}
             hitSlop={8}
             testID={`bookmark-${profile.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={isSaved ? `Remove ${profile.name} from saved` : `Save ${profile.name}`}
             style={({ pressed }) => [styles.bookmarkBtn, { opacity: pressed ? 0.6 : 1 }]}
           >
             <Ionicons
@@ -147,6 +150,8 @@ function ProviderCard({
             onPress={handleMessage}
             disabled={busy}
             testID={`message-${profile.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={`Message ${profile.name}`}
             style={({ pressed }) => [
               styles.msgBtn,
               { backgroundColor: colors.primary, opacity: pressed || busy ? 0.75 : 1 },
@@ -275,8 +280,8 @@ export default function ProvidersScreen() {
         </View>
         <EmptyState
           icon="people-outline"
-          title="For employers only"
-          body="This directory lets employers browse and contact service providers."
+          title="For customers only"
+          body="Customers use this page to find and contact service providers."
         />
       </Screen>
     );

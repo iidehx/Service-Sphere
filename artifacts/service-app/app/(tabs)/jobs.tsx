@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { EmptyState, Field, GhostButton, Pill, Screen } from '@/components/AppPrimitives';
 import { JobCard } from '@/components/JobCard';
-import { CATEGORIES, CATEGORY_ICONS, Job, useServiceApp } from '@/context/ServiceAppContext';
+import { CATEGORIES, CATEGORY_ICONS, categoryLabel, Job, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
 import { filterJobsByFit, getProviderBrowseJobs, isUsableCoordinates } from '@/lib/jobFit';
 
@@ -19,6 +19,8 @@ function SegmentBar({ segments, active, onChange }: { segments: Segment[]; activ
         <Pressable
           key={s.key}
           testID={`segment-${s.key}`}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: active === s.key }}
           onPress={() => onChange(s.key)}
           style={[styles.segmentItem, active === s.key ? { backgroundColor: colors.card } : null]}
         >
@@ -35,7 +37,7 @@ export default function JobsScreen() {
   const colors = useColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user, jobs, jobFitFilters, setJobFitFilters, clearJobFitFilters } = useServiceApp();
+  const { user, jobs, myOffers, jobFitFilters, setJobFitFilters, clearJobFitFilters } = useServiceApp();
   const isEmployer = user?.role === 'employer';
 
   const [segment, setSegment] = useState(isEmployer ? 'open' : 'browse');
@@ -58,9 +60,10 @@ export default function JobsScreen() {
       const mine = jobs.filter((j) => j.employerId === user.id);
       if (segment === 'open') return mine.filter((j) => j.status === 'open' || j.status === 'emergency_pending');
       if (segment === 'active') return mine.filter((j) => j.status === 'negotiating' || j.status === 'accepted');
-      return mine.filter((j) => j.status === 'completed');
+      return mine.filter((j) => j.status === 'completed' || j.status === 'cancelled');
     }
     if (segment === 'saved') return jobs.filter((j) => user.savedJobIds.includes(j.id));
+    if (segment === 'quoted') return jobs.filter((j) => j.status === 'open' && myOffers[j.id]);
     if (segment === 'mine') return jobs.filter((j) => j.employeeId === user.id);
     // browse
     const q = search.trim().toLowerCase();
@@ -68,7 +71,7 @@ export default function JobsScreen() {
       if (q && !`${j.title} ${j.details} ${j.category}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [user, jobs, isEmployer, segment, search, fitResult.jobs]);
+  }, [user, jobs, myOffers, isEmployer, segment, search, fitResult.jobs]);
 
   if (!user) return null;
 
@@ -76,21 +79,23 @@ export default function JobsScreen() {
     ? [
         { key: 'open', label: 'Open' },
         { key: 'active', label: 'In progress' },
-        { key: 'done', label: 'Completed' },
+        { key: 'done', label: 'Past' },
       ]
     : [
         { key: 'browse', label: 'Browse' },
         { key: 'saved', label: 'Saved' },
+        { key: 'quoted', label: 'Quoted' },
         { key: 'mine', label: 'My work' },
       ];
 
   const emptyCopy: Record<string, { title: string; body: string }> = {
-    open: { title: 'No open jobs', body: 'Jobs you post appear here until a provider accepts them.' },
-    active: { title: 'Nothing in progress', body: 'Once a provider accepts a job, you can negotiate and confirm it here.' },
-    done: { title: 'No completed jobs yet', body: 'Completed jobs and their reviews will appear here.' },
+    open: { title: 'No open jobs', body: 'Jobs you post appear here while providers send quotes.' },
+    active: { title: 'Nothing in progress', body: 'When you accept a quote, the confirmed job moves here.' },
+    done: { title: 'No past jobs yet', body: 'Completed and cancelled jobs will appear here.' },
     browse: { title: 'No jobs match', body: activeFilterCount > 0 ? 'Clear or adjust your fit filters to see more jobs.' : 'Try a different search.' },
     saved: { title: 'No saved jobs', body: 'Tap the bookmark on any job to keep it handy here.' },
-    mine: { title: 'No accepted jobs yet', body: 'Jobs you accept will show up here so you can track them.' },
+    quoted: { title: 'No quotes waiting', body: 'Jobs you quote on stay here until the customer decides.' },
+    mine: { title: 'No confirmed jobs yet', body: 'Jobs where the customer accepts your quote will show up here.' },
   };
 
   return (
@@ -125,7 +130,7 @@ export default function JobsScreen() {
                   {CATEGORIES.map((c) => (
                     <Pill
                       key={c}
-                      label={c}
+                      label={categoryLabel(c)}
                       icon={CATEGORY_ICONS[c]}
                       active={jobFitFilters.category === c}
                       onPress={() => setJobFitFilters({ ...jobFitFilters, category: jobFitFilters.category === c ? null : c })}
@@ -172,17 +177,17 @@ export default function JobsScreen() {
                   </ScrollView>
                   {!distanceReady ? (
                     <Text style={[styles.filterNote, { color: colors.mutedForeground }]}>
-                      Distance filters will be available after your work area has been geocoded.
+                      To filter by distance, set your area in Edit profile.
                     </Text>
                   ) : null}
                   {jobFitFilters.maxDistanceMiles !== null && fitResult.missingDistanceCount > 0 ? (
                     <Text accessibilityLiveRegion="polite" style={[styles.filterNote, { color: colors.mutedForeground }]}>
-                      {fitResult.missingDistanceCount} {fitResult.missingDistanceCount === 1 ? 'job is' : 'jobs are'} hidden because the job area or your work area has not been geocoded yet.
+                      {fitResult.missingDistanceCount} {fitResult.missingDistanceCount === 1 ? 'job is' : 'jobs are'} hidden because the customer did not share an area for distance.
                     </Text>
                   ) : null}
                   {jobFitFilters.workTimeFit && fitResult.unknownScheduleCount > 0 ? (
                     <Text style={[styles.filterNote, { color: colors.mutedForeground }]}>
-                      {fitResult.unknownScheduleCount} legacy {fitResult.unknownScheduleCount === 1 ? 'schedule is' : 'schedules are'} included because compatibility cannot be calculated precisely.
+                      {fitResult.unknownScheduleCount} {fitResult.unknownScheduleCount === 1 ? 'job is' : 'jobs are'} included because we could not compare the schedule with your hours.
                     </Text>
                   ) : null}
                 </View>

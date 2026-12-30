@@ -3,21 +3,26 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { StatusBadge } from '@/components/AppPrimitives';
-import { CATEGORY_ICONS, formatScheduledAt, formatUsd, Job, timeAgo, useServiceApp } from '@/context/ServiceAppContext';
+import { CATEGORY_ICONS, categoryLabel, formatScheduledAt, formatUsd, Job, timeAgo, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
 
 export function JobCard({ job, showSave = true }: { job: Job; showSave?: boolean }) {
   const colors = useColors();
   const router = useRouter();
-  const { user, toggleSaved } = useServiceApp();
+  const { user, toggleSaved, myOffers } = useServiceApp();
+  const isMine = job.employerId === user?.id;
+  const myOffer = job.status === 'open' ? myOffers[job.id] : undefined;
+  const offerCount = isMine && job.status === 'open' ? job.offerCount ?? 0 : 0;
   const saved = user?.savedJobIds.includes(job.id) ?? false;
   const canSave = showSave && user?.role === 'provider' && job.employerId !== user?.id;
   const price = job.agreedPrice ?? job.proposedPrice ?? job.priceOffer;
-  const priceLabel = job.agreedPrice ? 'agreed' : job.proposedPrice ? 'quoted' : 'offer';
+  const priceLabel = job.agreedPrice ? 'agreed' : job.proposedPrice ? 'quoted' : 'budget';
 
   return (
     <Pressable
       testID={`job-card-${job.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={`${job.title}, ${formatUsd(price)}`}
       onPress={() => router.push({ pathname: '/job/[id]', params: { id: job.id } })}
       style={({ pressed }) => [
         styles.card,
@@ -33,7 +38,7 @@ export function JobCard({ job, showSave = true }: { job: Job; showSave?: boolean
             {job.title}
           </Text>
           <Text numberOfLines={1} style={[styles.meta, { color: colors.mutedForeground }]}>
-            {job.category} · {job.employerName} · {timeAgo(job.createdAtMs)}
+            {categoryLabel(job.category)} · {job.employerName} · {timeAgo(job.createdAtMs)}
           </Text>
         </View>
         <StatusBadge status={job.status} />
@@ -63,6 +68,15 @@ export function JobCard({ job, showSave = true }: { job: Job; showSave?: boolean
         </View>
       ) : null}
 
+      {offerCount > 0 || myOffer ? (
+        <View style={[styles.offerChip, { backgroundColor: colors.successSoft }]}>
+          <Ionicons name="pricetag-outline" size={13} color={colors.success} />
+          <Text style={[styles.offerText, { color: colors.success }]}>
+            {myOffer ? `You quoted ${formatUsd(myOffer.price)}` : `${offerCount} ${offerCount === 1 ? 'quote' : 'quotes'} to compare`}
+          </Text>
+        </View>
+      ) : null}
+
       <View style={styles.bottomRow}>
         <View style={styles.priceWrap}>
           <Text style={[styles.price, { color: colors.foreground }]}>{formatUsd(price)}</Text>
@@ -77,7 +91,13 @@ export function JobCard({ job, showSave = true }: { job: Job; showSave?: boolean
           </View>
         ) : null}
         {canSave ? (
-          <Pressable hitSlop={10} testID={`save-${job.id}`} onPress={() => toggleSaved(job.id)}>
+          <Pressable
+            hitSlop={10}
+            testID={`save-${job.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={saved ? 'Remove from saved jobs' : 'Save job'}
+            onPress={() => toggleSaved(job.id)}
+          >
             <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={20} color={saved ? colors.accent : colors.mutedForeground} />
           </Pressable>
         ) : null}
@@ -112,4 +132,6 @@ const styles = StyleSheet.create({
     maxWidth: 180,
   },
   scheduleText: { fontFamily: 'Inter_500Medium', fontSize: 11.5 },
+  offerChip: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 },
+  offerText: { fontFamily: 'Inter_600SemiBold', fontSize: 12 },
 });

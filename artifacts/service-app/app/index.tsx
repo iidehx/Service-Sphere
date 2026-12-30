@@ -5,10 +5,12 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Google from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
 import { AppLogo, Card, Field, GhostButton, PrimaryButton, Screen } from '@/components/AppPrimitives';
+import { ConsentCheckbox } from '@/components/ConsentCheckbox';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { GoogleIntent, isValidEmail, Role, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
 import { googleWebClientId } from '@/lib/firebase';
+import { APP_NAME } from '@/lib/legal';
 import { validatePassword } from '@/lib/passwordPolicy';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -18,8 +20,8 @@ type FormMode = 'login' | 'register' | 'reset';
 function RoleSelector({ value, onChange }: { value: Role; onChange: (r: Role) => void }) {
   const colors = useColors();
   const options: { role: Role; icon: keyof typeof Ionicons.glyphMap; title: string; body: string }[] = [
-    { role: 'employer', icon: 'briefcase', title: 'Employer', body: 'I want to hire for jobs' },
-    { role: 'provider', icon: 'construct', title: 'Service Provider', body: 'I want to find work' },
+    { role: 'employer', icon: 'home', title: 'Customer', body: 'I need something done' },
+    { role: 'provider', icon: 'construct', title: 'Service provider', body: 'I run my own business' },
   ];
   return (
     <View style={styles.roleRow}>
@@ -30,6 +32,10 @@ function RoleSelector({ value, onChange }: { value: Role; onChange: (r: Role) =>
             key={o.role}
             testID={`role-${o.role}`}
             onPress={() => onChange(o.role)}
+            accessibilityRole="radio"
+            accessibilityLabel={`${o.title}: ${o.body}`}
+            accessibilityState={{ checked: active }}
+            aria-checked={active}
             style={[
               styles.roleCard,
               {
@@ -83,6 +89,7 @@ export default function AuthScreen() {
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const intentRef = useRef<GoogleIntent>('login');
   const passwordValidation = validatePassword(password);
 
@@ -172,7 +179,7 @@ export default function AuthScreen() {
     setBusy(true);
     const err =
       formMode === 'register'
-        ? await registerWithEmail(name, email, password, role)
+        ? await registerWithEmail(name, email, password, role, accepted)
         : await loginWithEmail(email, password);
     setBusy(false);
     if (err) setErrors({ form: err });
@@ -189,19 +196,23 @@ export default function AuthScreen() {
             <AppLogo size={54} />
             <Text style={[styles.title, { color: colors.foreground }]}>One last step</Text>
             <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-              How will you use Service App? You can hire pros or offer your services.
+              How will you use {APP_NAME}? You can hire local pros or offer your services.
             </Text>
           </View>
           <RoleSelector value={googleRole} onChange={setGoogleRole} />
+          <View style={{ marginTop: 16 }}>
+            <ConsentCheckbox checked={accepted} onChange={setAccepted} />
+          </View>
           {errors.form ? <Text style={[styles.formError, { color: colors.destructive }]}>{errors.form}</Text> : null}
           <PrimaryButton
             label="Continue"
             icon="arrow-forward"
             testID="continue-role"
             loading={busy}
+            disabled={!accepted}
             onPress={async () => {
               setBusy(true);
-              const err = await completeRoleSelection(googleRole);
+              const err = await completeRoleSelection(googleRole, accepted);
               setBusy(false);
               if (err) setErrors({ form: err });
             }}
@@ -219,9 +230,9 @@ export default function AuthScreen() {
       >
         <View style={styles.hero}>
           <AppLogo size={54} />
-          <Text style={[styles.title, { color: colors.foreground }]}>Service App</Text>
+          <Text style={[styles.title, { color: colors.foreground }]}>{APP_NAME}</Text>
           <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-            Hire trusted local pros, or find work that fits your skills.
+            Get quotes from local pros, or find your next customer.
           </Text>
         </View>
 
@@ -231,6 +242,8 @@ export default function AuthScreen() {
               <Pressable
                 key={m}
                 testID={`tab-${m}`}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: formMode === m }}
                 onPress={() => {
                   setFormMode(m);
                   setErrors({});
@@ -291,7 +304,13 @@ export default function AuthScreen() {
                 secureTextEntry={!showPassword}
                 autoCapitalize="none"
               />
-              <Pressable style={styles.eye} hitSlop={10} onPress={() => setShowPassword((s) => !s)}>
+              <Pressable
+                style={styles.eye}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                onPress={() => setShowPassword((s) => !s)}
+              >
                 <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={19} color={colors.mutedForeground} />
               </Pressable>
               {formMode === 'register' ? (
@@ -335,14 +354,16 @@ export default function AuthScreen() {
             </View>
           ) : null}
 
-          {errors.form ? <Text style={[styles.formError, { color: colors.destructive }]}>{errors.form}</Text> : null}
+          {formMode === 'register' ? <ConsentCheckbox checked={accepted} onChange={setAccepted} /> : null}
+
+          {errors.form ? <Text accessibilityLiveRegion="polite" style={[styles.formError, { color: colors.destructive }]}>{errors.form}</Text> : null}
           {info ? <Text style={[styles.formInfo, { color: colors.success }]}>{info}</Text> : null}
 
           <PrimaryButton
             label={formMode === 'login' ? 'Log in' : formMode === 'register' ? 'Create account' : 'Send reset email'}
             testID="submit-auth"
             loading={busy || authBusy}
-            disabled={formMode === 'register' && !passwordValidation.isValid}
+            disabled={formMode === 'register' && (!passwordValidation.isValid || !accepted)}
             onPress={submit}
           />
 
@@ -368,7 +389,7 @@ export default function AuthScreen() {
               Firebase isn't connected yet, so accounts stay on this device. Explore instantly with a demo account:
             </Text>
             <View style={styles.demoRow}>
-              <GhostButton label="Demo employer" icon="briefcase-outline" testID="demo-employer" onPress={() => demoSignIn('employer')} style={{ flex: 1 }} />
+              <GhostButton label="Demo customer" icon="home-outline" testID="demo-employer" onPress={() => demoSignIn('employer')} style={{ flex: 1 }} />
               <GhostButton label="Demo provider" icon="construct-outline" testID="demo-provider" onPress={() => demoSignIn('provider')} style={{ flex: 1 }} />
             </View>
           </Card>

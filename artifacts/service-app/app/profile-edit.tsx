@@ -5,10 +5,12 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { Avatar, Card, Field, HeaderBar, PrimaryButton, Screen } from '@/components/AppPrimitives';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { CATEGORIES, useServiceApp } from '@/context/ServiceAppContext';
+import { CredentialsFields } from '@/components/CredentialsFields';
+import { CATEGORIES, categoryLabel, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
 import { AreaCoordinates } from '@/context/types';
 import { captureCoarseAreaLocation } from '@/lib/coarseAreaLocation';
+import type { Credentials } from '@/lib/trades';
 
 export default function ProfileEditScreen() {
   const colors = useColors();
@@ -25,6 +27,12 @@ export default function ProfileEditScreen() {
   const [categories, setCategories] = useState<string[]>(user?.categories ?? []);
   const [availableForWork, setAvailableForWork] = useState<boolean>(user?.availableForWork ?? true);
   const [emergencyOptIn, setEmergencyOptIn] = useState<boolean>(user?.emergencyOptIn ?? false);
+  const [credentials, setCredentials] = useState<Credentials>({
+    licenseStatus: user?.licenseStatus,
+    licenseNumber: user?.licenseNumber,
+    licenseState: user?.licenseState,
+    insured: user?.insured,
+  });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -79,8 +87,8 @@ export default function ProfileEditScreen() {
     setBusy(true);
     setError('');
     const patch = isEmployer
-      ? { name: name.trim(), workArea: workArea.trim(), availability: availability.trim(), bio: bio.trim(), companyInfo: companyInfo.trim() }
-      : { name: name.trim(), workArea: workArea.trim(), areaCoordinates, availability: availability.trim(), bio: bio.trim(), priceRange: priceRange.trim(), categories, availableForWork, emergencyOptIn };
+      ? { name: name.trim(), workArea: workArea.trim(), bio: bio.trim(), companyInfo: companyInfo.trim() }
+      : { name: name.trim(), workArea: workArea.trim(), areaCoordinates, availability: availability.trim(), bio: bio.trim(), priceRange: priceRange.trim(), categories, availableForWork, emergencyOptIn, ...credentials };
     const err = await updateProfile(patch);
     setBusy(false);
     if (err) {
@@ -95,7 +103,7 @@ export default function ProfileEditScreen() {
       <HeaderBar title="Edit profile" onBack={() => router.back()} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={styles.avatarWrap}>
-          <Pressable onPress={pickAvatar} testID="pick-avatar">
+          <Pressable onPress={pickAvatar} testID="pick-avatar" accessibilityRole="button" accessibilityLabel="Change profile photo">
             <Avatar name={user.name} uri={user.avatarUrl || undefined} size={88} />
             <View style={[styles.cameraBadge, { backgroundColor: colors.primary, borderColor: colors.background }]}>
               {avatarBusy ? (
@@ -111,7 +119,7 @@ export default function ProfileEditScreen() {
         <View style={{ gap: 14 }}>
           <Field label="Name" icon="person-outline" value={name} onChangeText={setName} testID="edit-name" />
           <Field
-            label="Work area"
+            label={isEmployer ? 'City or neighborhood' : 'Work area'}
             icon="location-outline"
             placeholder="e.g. Brooklyn, NY"
             value={workArea}
@@ -148,14 +156,16 @@ export default function ProfileEditScreen() {
               </Pressable>
             </Card>
           ) : null}
-          <Field
-            label="Availability Schedule"
-            icon="time-outline"
-            placeholder="e.g. Weekdays 9am-5pm"
-            value={availability}
-            onChangeText={setAvailability}
-            testID="edit-avail"
-          />
+          {!isEmployer ? (
+            <Field
+              label="Availability"
+              icon="time-outline"
+              placeholder="e.g. Weekdays 9am-5pm"
+              value={availability}
+              onChangeText={setAvailability}
+              testID="edit-avail"
+            />
+          ) : null}
           <Field
             label="About you"
             icon="document-text-outline"
@@ -187,6 +197,9 @@ export default function ProfileEditScreen() {
                       <Pressable
                         key={c}
                         testID={`edit-cat-${c}`}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: active }}
+                        aria-checked={active}
                         onPress={() => toggleCategory(c)}
                         style={[
                           styles.tag,
@@ -196,12 +209,13 @@ export default function ProfileEditScreen() {
                           },
                         ]}
                       >
-                        <Text style={[styles.tagText, { color: active ? '#fff' : colors.mutedForeground }]}>{c}</Text>
+                        <Text style={[styles.tagText, { color: active ? '#fff' : colors.mutedForeground }]}>{categoryLabel(c)}</Text>
                       </Pressable>
                     );
                   })}
                 </View>
               </Card>
+              <CredentialsFields value={credentials} onChange={setCredentials} />
               <Field
                 label="Typical rate range"
                 icon="cash-outline"
@@ -213,6 +227,10 @@ export default function ProfileEditScreen() {
               {/* Availability toggle */}
               <Pressable
                 testID="toggle-available"
+                accessibilityRole="switch"
+                accessibilityLabel="Available for work"
+                accessibilityState={{ checked: availableForWork }}
+                aria-checked={availableForWork}
                 onPress={() => setAvailableForWork((v) => !v)}
                 style={[
                   styles.availRow,
@@ -232,8 +250,8 @@ export default function ProfileEditScreen() {
                     </Text>
                     <Text style={[styles.availHint, { color: colors.mutedForeground }]}>
                       {availableForWork
-                        ? "Employers can see you\u2019re open to new jobs"
-                        : 'Employers will see you as currently busy'}
+                        ? "Customers can see you\u2019re open to new jobs"
+                        : 'Customers will see you as currently busy'}
                     </Text>
                   </View>
                 </View>
@@ -260,7 +278,7 @@ export default function ProfileEditScreen() {
               >
                 <Ionicons name="flash-outline" size={18} color={emergencyOptIn ? colors.destructive : colors.mutedForeground} />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.availLabel, { color: colors.foreground }]}>Receive nearby emergency requests</Text>
+                  <Text style={[styles.availLabel, { color: colors.foreground }]}>Receive nearby urgent requests</Text>
                   <Text style={[styles.availHint, { color: colors.mutedForeground }]}>One direct, expiring request at a time. Your rounded service area is used for distance.</Text>
                 </View>
                 <Switch value={emergencyOptIn} onValueChange={setEmergencyOptIn} />

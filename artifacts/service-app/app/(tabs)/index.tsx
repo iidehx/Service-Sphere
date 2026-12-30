@@ -6,7 +6,7 @@ import { useRouter } from 'expo-router';
 import { Avatar, Card, DotBadge, EmptyState, Pill, SectionTitle } from '@/components/AppPrimitives';
 import { JobCard } from '@/components/JobCard';
 import { Screen } from '@/components/AppPrimitives';
-import { CATEGORIES, CATEGORY_ICONS, firstNameOf, formatUsd, greetingForNow, useServiceApp } from '@/context/ServiceAppContext';
+import { CATEGORIES, CATEGORY_ICONS, categoryLabel, firstNameOf, formatUsd, greetingForNow, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
 import { filterJobsByFit, getProviderBrowseJobs } from '@/lib/jobFit';
 
@@ -27,7 +27,7 @@ export default function HomeScreen() {
   const colors = useColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user, jobs, jobFitFilters, unreadNotificationCount } = useServiceApp();
+  const { user, jobs, jobFitFilters, myOffers, unreadNotificationCount } = useServiceApp();
 
   const myJobs = useMemo(() => (user ? jobs.filter((j) => j.employerId === user.id) : []), [jobs, user]);
   const available = useMemo(
@@ -57,6 +57,12 @@ export default function HomeScreen() {
   const isEmployer = user.role === 'employer';
 
   const activeMine = jobs.filter((j) => j.employeeId === user.id && (j.status === 'negotiating' || j.status === 'accepted'));
+  // Urgent requests expire in 15 minutes, so they lead the provider's home.
+  const urgent = jobs.filter((j) =>
+    j.emergencyRequestedProviderId === user.id
+    && j.emergencyRequestStatus === 'pending'
+    && (j.emergencyRequestExpiresAtMs ?? 0) > Date.now());
+  const quoted = jobs.filter((j) => j.status === 'open' && myOffers[j.id]);
   const earned = jobs
     .filter((j) => j.employeeId === user.id && j.status === 'completed')
     .reduce((sum, j) => sum + (j.agreedPrice ?? 0), 0);
@@ -68,7 +74,7 @@ export default function HomeScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.header}>
-          <Pressable onPress={() => router.push('/(tabs)/profile')} hitSlop={6}>
+          <Pressable onPress={() => router.push('/(tabs)/profile')} hitSlop={6} accessibilityRole="button" accessibilityLabel="Your profile">
             <Avatar name={user.name} uri={user.avatarUrl || undefined} size={44} />
           </Pressable>
           <View style={styles.headerText}>
@@ -79,6 +85,8 @@ export default function HomeScreen() {
           </View>
           <Pressable
             testID="bell"
+            accessibilityRole="button"
+            accessibilityLabel={unreadNotificationCount > 0 ? `Notifications, ${unreadNotificationCount} unread` : 'Notifications'}
             onPress={() => router.push('/notifications')}
             hitSlop={8}
             style={[styles.bell, { backgroundColor: colors.card, borderColor: colors.border }]}
@@ -95,9 +103,11 @@ export default function HomeScreen() {
             <View style={[styles.heroCard, { backgroundColor: colors.primary }]}>
               <View style={{ flex: 1, gap: 5 }}>
                 <Text style={styles.heroTitle}>Need something done?</Text>
-                <Text style={styles.heroBody}>Post a job and get quotes from local pros.</Text>
+                <Text style={styles.heroBody}>Post a job free. Compare quotes and choose who to hire.</Text>
                 <Pressable
                   testID="hero-post-job"
+                  accessibilityRole="button"
+                  accessibilityLabel="Post a job"
                   onPress={() => router.push('/post-job')}
                   style={({ pressed }) => [styles.heroButton, { backgroundColor: colors.card, opacity: pressed ? 0.85 : 1 }]}
                 >
@@ -118,7 +128,7 @@ export default function HomeScreen() {
 
             <SectionTitle title="Your recent jobs" action={myJobs.length > 0 ? 'View all' : undefined} onAction={() => router.push('/(tabs)/jobs')} />
             {myJobs.length === 0 ? (
-              <EmptyState icon="clipboard-outline" title="No jobs yet" body="Post your first job and providers nearby will send you quotes." />
+              <EmptyState icon="clipboard-outline" title="No jobs yet" body="Post your first job. It is free, and you only hire if you like a quote." />
             ) : (
               myJobs.slice(0, 4).map((job) => <JobCard key={job.id} job={job} showSave={false} />)
             )}
@@ -141,7 +151,7 @@ export default function HomeScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={[styles.browseTitle, { color: colors.foreground }]}>Find the right pro</Text>
                 <Text style={[styles.browseBody, { color: colors.mutedForeground }]}>
-                  Search providers by skill, rating, and area — then message them directly.
+                  Search providers by service, rating and area, then message them directly.
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={colors.mutedForeground} />
@@ -152,7 +162,7 @@ export default function HomeScreen() {
               {CATEGORIES.map((c) => (
                 <Pill
                   key={c}
-                  label={c}
+                  label={categoryLabel(c)}
                   icon={CATEGORY_ICONS[c]}
                   onPress={() => router.push({ pathname: '/post-job', params: { category: c } })}
                 />
@@ -161,6 +171,12 @@ export default function HomeScreen() {
           </>
         ) : (
           <>
+            {urgent.length > 0 ? (
+              <View testID="urgent-requests" style={{ marginBottom: 8 }}>
+                <SectionTitle title="Urgent: answer now" />
+                {urgent.map((job) => <JobCard key={job.id} job={job} showSave={false} />)}
+              </View>
+            ) : null}
             <View style={styles.statsRow}>
               <StatCard icon="search-outline" label="Available" value={String(available.length)} />
               <StatCard icon="hammer-outline" label="Active" value={String(activeMine.length)} />
@@ -179,6 +195,13 @@ export default function HomeScreen() {
               </Card>
             ) : null}
 
+            {quoted.length > 0 ? (
+              <>
+                <SectionTitle title="Waiting for an answer" action="See all" onAction={() => router.push('/(tabs)/jobs')} />
+                {quoted.slice(0, 2).map((job) => <JobCard key={job.id} job={job} />)}
+              </>
+            ) : null}
+
             <SectionTitle title="New jobs for you" action="Browse all" onAction={() => router.push('/(tabs)/jobs')} />
             {matched.length === 0 ? (
               <EmptyState
@@ -191,7 +214,7 @@ export default function HomeScreen() {
                 }
               />
             ) : (
-              matched.map((job) => <JobCard key={job.id} job={job} />)
+              matched.filter((job) => !myOffers[job.id]).map((job) => <JobCard key={job.id} job={job} />)
             )}
 
             {user.savedJobIds.length > 0 ? (
@@ -212,6 +235,8 @@ export default function HomeScreen() {
       {isEmployer ? (
         <Pressable
           testID="fab-post-job"
+          accessibilityRole="button"
+          accessibilityLabel="Post a job"
           onPress={() => router.push('/post-job')}
           style={({ pressed }) => [
             styles.fab,

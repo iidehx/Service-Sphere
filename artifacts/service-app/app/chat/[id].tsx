@@ -1,17 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FlatList, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Avatar, EmptyState, Field, HeaderBar, PrimaryButton, Screen } from '@/components/AppPrimitives';
+import { Avatar, EmptyState, HeaderBar, Screen } from '@/components/AppPrimitives';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { QuoteSheet } from '@/components/QuoteSheet';
 import {
   ChatMessage,
   formatClock,
   formatUsd,
-  PLATFORM_FEE_RATE,
-  round2,
   useChatMessages,
   useServiceApp,
 } from '@/context/ServiceAppContext';
@@ -34,7 +33,7 @@ function MessageBubble({ message, mine }: { message: ChatMessage; mine: boolean 
         <View style={[styles.quoteBubble, { backgroundColor: colors.card, borderColor: colors.accent }]}>
           <View style={styles.quoteHeader}>
             <Ionicons name="pricetag" size={13} color={colors.accent} />
-            <Text style={[styles.quoteLabel, { color: colors.accent }]}>Quote</Text>
+            <Text style={[styles.quoteLabel, { color: colors.warning }]}>Quote</Text>
           </View>
           <Text style={[styles.quoteText, { color: colors.foreground }]}>{message.text}</Text>
           <Text style={[styles.time, { color: colors.mutedForeground }]}>{formatClock(message.createdAtMs)}</Text>
@@ -74,11 +73,6 @@ export default function ChatScreen() {
 
   const [draft, setDraft] = useState('');
   const [quoteOpen, setQuoteOpen] = useState(false);
-  const [labor, setLabor] = useState('');
-  const [materials, setMaterials] = useState('');
-  const [hours, setHours] = useState('');
-  const [extra, setExtra] = useState('');
-  const [quoteError, setQuoteError] = useState('');
   const [confirmAccept, setConfirmAccept] = useState(false);
   const [error, setError] = useState('');
 
@@ -102,47 +96,35 @@ export default function ChatScreen() {
   const otherName = chat.participantNames[otherId] ?? 'User';
   const isParticipant = chat.participants.includes(user.id);
   const blockedByMe = user.blockedUserIds.includes(otherId);
-  const completed = job?.status === 'completed';
-  const canQuote = Boolean(job && isParticipant && job.status === 'negotiating' && !completed);
+  const canQuote = Boolean(job && isParticipant && job.status === 'negotiating');
   const myAccepted = job ? (job.employerId === user.id ? job.employerQuoteAccepted : job.employeeQuoteAccepted) : false;
-  const quoteTotalNum = round2(Number(labor || 0) + Number(materials || 0) + Number(extra || 0));
 
-  const submitQuote = async () => {
-    setQuoteError('');
-    const l = Number(labor);
-    const m = Number(materials || 0);
-    const h = Number(hours || 0);
-    const x = Number(extra || 0);
-    if (!labor || Number.isNaN(l) || l <= 0) return setQuoteError('Enter the labor cost.');
-    if ([m, h, x].some((n) => Number.isNaN(n) || n < 0)) return setQuoteError('Amounts must be zero or more.');
-    if (!job) return;
-    const err = await proposeQuote(job.id, { labor: l, materials: m, expectedHours: h, extraFees: x });
-    if (err) return setQuoteError(err);
-    setQuoteOpen(false);
-    setLabor('');
-    setMaterials('');
-    setHours('');
-    setExtra('');
-  };
-
-  const send = () => {
+  const send = async () => {
     const text = draft;
+    if (!text.trim()) return;
     setDraft('');
-    if (text.trim()) sendMessage(chat.id, text);
+    setError('');
+    const problem = await sendMessage(chat.id, text);
+    if (problem) {
+      // Give the text back so nothing the member wrote is lost.
+      setDraft(text);
+      setError(problem);
+    }
   };
 
   const reversed = [...messages].reverse();
-  const inputDisabled = completed || blockedByMe;
 
   return (
     <Screen>
       <View style={[styles.header, { paddingTop: insets.top + 10, backgroundColor: colors.card, borderBottomColor: colors.border }]}>
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.headerBack} testID="chat-back">
+        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.headerBack} testID="chat-back" accessibilityRole="button" accessibilityLabel="Go back">
           <Ionicons name="chevron-back" size={24} color={colors.primary} />
         </Pressable>
         <Pressable
           style={styles.headerUser}
           testID="chat-user"
+          accessibilityRole="button"
+          accessibilityLabel={`View ${otherName}'s profile`}
           onPress={() => otherId && router.push({ pathname: '/user/[id]', params: { id: otherId } })}
         >
           <Avatar name={otherName} size={38} />
@@ -159,6 +141,8 @@ export default function ChatScreen() {
           <Pressable
             hitSlop={10}
             testID="chat-job"
+            accessibilityRole="button"
+            accessibilityLabel="Open the job"
             onPress={() => router.push({ pathname: '/job/[id]', params: { id: job.id } })}
             style={[styles.jobButton, { backgroundColor: colors.primarySoft }]}
           >
@@ -168,6 +152,8 @@ export default function ChatScreen() {
         <Pressable
           hitSlop={10}
           testID="chat-report"
+          accessibilityRole="button"
+          accessibilityLabel={`Report ${otherName}`}
           onPress={() => router.push({ pathname: '/report-user', params: { userId: otherId, jobId: job?.id ?? '' } })}
           style={[styles.jobButton, { backgroundColor: colors.background }]}
         >
@@ -220,13 +206,11 @@ export default function ChatScreen() {
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
 
-        {inputDisabled ? (
+        {blockedByMe ? (
           <View style={[styles.disabledBar, { backgroundColor: colors.secondary, paddingBottom: insets.bottom + 12 }]}>
-            <Ionicons name={completed ? 'checkmark-done-outline' : 'remove-circle-outline'} size={16} color={colors.mutedForeground} />
+            <Ionicons name="remove-circle-outline" size={16} color={colors.mutedForeground} />
             <Text style={[styles.disabledText, { color: colors.mutedForeground }]}>
-              {completed
-                ? 'This job is completed — the conversation is closed.'
-                : 'You blocked this user. Unblock them from your profile to message.'}
+              You blocked this person. Unblock them from your profile to message.
             </Text>
           </View>
         ) : (
@@ -234,6 +218,8 @@ export default function ChatScreen() {
             {canQuote ? (
               <Pressable
                 testID="open-quote-composer"
+                accessibilityRole="button"
+                accessibilityLabel="Send a quote"
                 onPress={() => setQuoteOpen(true)}
                 hitSlop={6}
                 style={[styles.quoteButton, { backgroundColor: colors.accentSoft }]}
@@ -249,9 +235,13 @@ export default function ChatScreen() {
               style={[styles.input, { backgroundColor: colors.background, color: colors.foreground }]}
               multiline
               testID="chat-input"
+              accessibilityLabel="Message"
+              maxLength={2000}
             />
             <Pressable
               testID="chat-send"
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
               onPress={send}
               disabled={!draft.trim()}
               style={({ pressed }) => [
@@ -265,40 +255,18 @@ export default function ChatScreen() {
         )}
       </KeyboardAvoidingView>
 
-      <Modal visible={quoteOpen} transparent animationType="slide" onRequestClose={() => setQuoteOpen(false)}>
-        <View style={styles.sheetBackdrop}>
-          <View style={[styles.sheet, { backgroundColor: colors.card, paddingBottom: insets.bottom + 20 }]}>
-            <View style={styles.sheetHeader}>
-              <Text style={[styles.sheetTitle, { color: colors.foreground }]}>Send a quote</Text>
-              <Pressable onPress={() => setQuoteOpen(false)} hitSlop={10} testID="close-quote">
-                <Ionicons name="close" size={22} color={colors.mutedForeground} />
-              </Pressable>
-            </View>
-            <View style={{ gap: 12 }}>
-              <Field label="Labor (USD)" icon="hammer-outline" placeholder="e.g. 120" keyboardType="numeric" value={labor} onChangeText={setLabor} testID="quote-labor" />
-              <Field label="Materials (USD)" icon="cube-outline" placeholder="e.g. 15" keyboardType="numeric" value={materials} onChangeText={setMaterials} testID="quote-materials" />
-              <Field label="Expected hours" icon="time-outline" placeholder="e.g. 2" keyboardType="numeric" value={hours} onChangeText={setHours} testID="quote-hours" />
-              <Field label="Extra fees (USD)" icon="add-circle-outline" placeholder="e.g. 10" keyboardType="numeric" value={extra} onChangeText={setExtra} testID="quote-extra" />
-              <View style={[styles.totalRow, { backgroundColor: colors.primarySoft }]}>
-                <Text style={[styles.totalLabel, { color: colors.primary }]}>Total quote</Text>
-                <Text style={[styles.totalValue, { color: colors.primary }]}>{formatUsd(quoteTotalNum)}</Text>
-              </View>
-              <Text style={[styles.feeNote, { color: colors.mutedForeground }]}>
-                After the 5% platform fee, the provider receives {formatUsd(quoteTotalNum * (1 - PLATFORM_FEE_RATE))}.
-              </Text>
-              {quoteError ? <Text style={[styles.errorText, { color: colors.destructive }]}>{quoteError}</Text> : null}
-              <PrimaryButton label="Send quote" icon="paper-plane-outline" onPress={submitQuote} testID="send-quote" />
-            </View>
-          </View>
-        </View>
-      </Modal>
+      <QuoteSheet
+        visible={quoteOpen}
+        onClose={() => setQuoteOpen(false)}
+        onSubmit={(breakdown) => (job ? proposeQuote(job.id, breakdown) : Promise.resolve('This job is no longer available.'))}
+      />
 
       <ConfirmDialog
         visible={confirmAccept}
         title="Accept this quote?"
         body={
           job && job.proposedPrice
-            ? `You're agreeing to "${job.title}" at ${formatUsd(job.proposedPrice)}. After the 5% platform fee (${formatUsd(job.proposedPrice * PLATFORM_FEE_RATE)}), the provider receives ${formatUsd(job.proposedPrice * (1 - PLATFORM_FEE_RATE))}. When both sides accept, the job is confirmed.`
+            ? `You're agreeing to "${job.title}" for ${formatUsd(job.proposedPrice)}, paid directly between you. When both sides accept, the job is confirmed.`
             : ''
         }
         confirmLabel="Accept quote"
@@ -372,12 +340,4 @@ const styles = StyleSheet.create({
   disabledBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingTop: 13, paddingHorizontal: 16 },
   disabledText: { fontFamily: 'Inter_500Medium', fontSize: 12.5 },
   errorText: { fontFamily: 'Inter_500Medium', fontSize: 12.5, paddingHorizontal: 16, paddingBottom: 6 },
-  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' },
-  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 20 },
-  sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
-  sheetTitle: { fontFamily: 'Inter_700Bold', fontSize: 17 },
-  totalRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 10, padding: 13 },
-  totalLabel: { fontFamily: 'Inter_600SemiBold', fontSize: 13 },
-  totalValue: { fontFamily: 'Inter_700Bold', fontSize: 17 },
-  feeNote: { fontFamily: 'Inter_400Regular', fontSize: 11.5 },
 });

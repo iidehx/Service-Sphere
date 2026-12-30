@@ -45,7 +45,7 @@ export default function ReportUserScreen() {
           </View>
           <Text style={[styles.doneTitle, { color: colors.foreground }]}>Thanks for letting us know</Text>
           <Text style={[styles.doneBody, { color: colors.mutedForeground }]}>
-            Our team will review your report{alsoBlock ? ` — and ${name} can no longer contact you` : ''}.
+            We aim to review every report within 24 hours{alsoBlock ? ` — and ${name} can no longer contact you` : ''}.
           </Text>
           <PrimaryButton label="Done" onPress={() => router.back()} testID="report-done" style={{ alignSelf: 'stretch' }} />
         </View>
@@ -82,6 +82,9 @@ export default function ReportUserScreen() {
               <Pressable
                 key={r}
                 testID={`reason-${r}`}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                aria-checked={active}
                 onPress={() => setReason(r)}
                 style={({ pressed }) => [styles.reasonRow, { opacity: pressed ? 0.7 : 1 }]}
               >

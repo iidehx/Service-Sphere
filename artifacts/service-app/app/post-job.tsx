@@ -6,10 +6,11 @@ import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Card, Field, HeaderBar, PrimaryButton, Screen } from '@/components/AppPrimitives';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { CATEGORIES, CATEGORY_ICONS, isValidCoarseLocation, MAX_JOB_PHOTOS, MAX_SPECIAL_REQUIREMENTS_LENGTH, useServiceApp } from '@/context/ServiceAppContext';
+import { CATEGORIES, CATEGORY_ICONS, categoryLabel, isValidCoarseLocation, MAX_JOB_PHOTOS, MAX_SPECIAL_REQUIREMENTS_LENGTH, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
 import { AreaCoordinates } from '@/context/types';
 import { captureCoarseAreaLocation } from '@/lib/coarseAreaLocation';
+import { categoryNotice } from '@/lib/trades';
 
 const TIME_OPTIONS = [
   { hour: 8, label: '8:00 AM' },
@@ -57,7 +58,7 @@ export default function PostJobScreen() {
   const [exactAddress, setExactAddress] = useState('');
   const [price, setPrice] = useState('');
   const [beforePhotos, setBeforePhotos] = useState<string[]>([]);
-  const [photoBusy, setPhotoBusy] = useState(false);
+  const [sharePhotos, setSharePhotos] = useState(true);
   const [schedule, setSchedule] = useState<Date | null>(null);
   const [flexible, setFlexible] = useState(false);
   const [emergency, setEmergency] = useState(false);
@@ -127,10 +128,10 @@ export default function PostJobScreen() {
       else if (!isValidCoarseLocation(trimmedLocation)) {
         next.location = 'Use a ZIP code (e.g. 78704) or a plain area name (e.g. North Austin) — no street address.';
       }
-      if (!price || Number.isNaN(priceNum) || priceNum <= 0) next.price = 'Enter your price offer in dollars.';
+      if (!price || Number.isNaN(priceNum) || priceNum <= 0) next.price = 'Enter your budget in dollars.';
       if (!flexible && !schedule) next.schedule = 'Choose a date and time, or let the provider suggest a time.';
       if (!flexible && schedule && schedule.getTime() <= Date.now()) next.schedule = 'Choose a time in the future.';
-      if (emergency && !areaCoordinates) next.areaCoordinates = 'Emergency matching needs your rounded current area.';
+      if (emergency && !areaCoordinates) next.areaCoordinates = 'Urgent matching needs your rounded current area.';
     }
     if (exactAddress.trim().length > 200) next.exactAddress = 'Keep the exact address under 200 characters.';
     else if (exactAddress.trim() && exactAddress.trim().length < 3) next.exactAddress = 'Add a full address, or leave this blank.';
@@ -146,11 +147,12 @@ export default function PostJobScreen() {
         details: details.trim(),
         specialRequirements: specialRequirements.trim(),
         priceOffer: Math.round(priceNum * 100) / 100,
-        scheduledAt: flexible ? 'Flexible — provider suggests a time' : (schedule as Date).toISOString(),
+        scheduledAt: flexible ? 'Flexible, provider suggests a time' : (schedule as Date).toISOString(),
         location: trimmedLocation,
         ...(areaCoordinates ? { areaCoordinates } : {}),
         leaveTimeToEmployee: flexible,
         emergency,
+        ...(beforePhotos.length > 0 && sharePhotos && !emergency ? { sharePhotos: true } : {}),
       });
       if (res.error || !res.jobId) {
         setBusy(false);
@@ -199,7 +201,7 @@ export default function PostJobScreen() {
       <Screen>
         <HeaderBar title="Post a job" onBack={() => router.back()} />
         <View style={styles.centered}>
-          <Text style={[styles.notAllowed, { color: colors.mutedForeground }]}>Only employer accounts can post jobs.</Text>
+          <Text style={[styles.notAllowed, { color: colors.mutedForeground }]}>Only customer accounts can post jobs.</Text>
         </View>
       </Screen>
     );
@@ -233,19 +235,20 @@ export default function PostJobScreen() {
 
   return (
     <Screen>
-      <HeaderBar title="Post a job" subtitle="Describe the work and set your offer" onBack={() => router.back()} />
+      <HeaderBar title="Post a job" subtitle="Describe the work and get quotes" onBack={() => router.back()} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <Text style={[styles.label, { color: colors.mutedForeground }]}>Category</Text>
         <Card style={{ gap: 10, marginBottom: 16 }}>
           <View style={styles.switchRow}>
             <View style={{ flex: 1, gap: 3 }}>
-              <Text style={[styles.switchTitle, { color: colors.foreground }]}>Emergency request</Text>
+              <Text style={[styles.switchTitle, { color: colors.foreground }]}>Urgent request</Text>
               <Text style={[styles.switchBody, { color: colors.mutedForeground }]}>
-                Sends one nearby opted-in provider a timed request. It is not for medical, fire, police, or other public-safety emergencies.
+                Asks one nearby provider to answer within 15 minutes. If there is danger to people or property, call 911 instead.
               </Text>
             </View>
             <Switch
               testID="switch-emergency"
+              accessibilityLabel="Urgent request"
               value={emergency}
               onValueChange={(value) => {
                 setEmergency(value);
@@ -263,6 +266,9 @@ export default function PostJobScreen() {
               <Pressable
                 key={c}
                 testID={`category-${c}`}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                aria-checked={active}
                 onPress={() => setCategory(c)}
                 style={[
                   styles.gridItem,
@@ -273,12 +279,18 @@ export default function PostJobScreen() {
                 ]}
               >
                 <Ionicons name={CATEGORY_ICONS[c]} size={17} color={active ? colors.primary : colors.mutedForeground} />
-                <Text style={[styles.gridText, { color: active ? colors.primary : colors.mutedForeground }]}>{c}</Text>
+                <Text style={[styles.gridText, { color: active ? colors.primary : colors.mutedForeground }]}>{categoryLabel(c)}</Text>
               </Pressable>
             );
           })}
         </View>
         {errors.category ? <Text style={[styles.error, { color: colors.destructive }]}>{errors.category}</Text> : null}
+        {categoryNotice(category) ? (
+          <View testID="category-notice" style={[styles.feeNote, { backgroundColor: colors.warningSoft, marginTop: 12 }]}>
+            <Ionicons name="alert-circle-outline" size={16} color={colors.warning} />
+            <Text style={[styles.feeText, { color: colors.foreground }]}>{categoryNotice(category)}</Text>
+          </View>
+        ) : null}
 
         <View style={{ gap: 14, marginTop: 18 }}>
           <Field
@@ -311,7 +323,7 @@ export default function PostJobScreen() {
             testID="input-special-requirements"
           />
           <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-            Providers can see this before accepting. Do not include entry codes or other private credentials.
+            Providers can see this before quoting. Do not include entry codes or other private details.
           </Text>
           <Field
             label="Location"
@@ -358,7 +370,7 @@ export default function PostJobScreen() {
             testID="input-exact-address"
           />
           <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-            Only shared with the provider you accept once the job is underway — never shown on the public listing.
+            Shown only to the provider you hire, never on the listing.
           </Text>
 
           <View style={{ gap: 8 }}>
@@ -369,6 +381,8 @@ export default function PostJobScreen() {
                   <Image source={{ uri }} style={styles.photoThumb} contentFit="cover" />
                   <Pressable
                     testID={`remove-before-photo-${uri}`}
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove photo"
                     onPress={() => removeBeforePhoto(uri)}
                     hitSlop={8}
                     style={[styles.photoRemove, { backgroundColor: colors.destructive }]}
@@ -380,6 +394,8 @@ export default function PostJobScreen() {
               {beforePhotos.length < MAX_JOB_PHOTOS ? (
                 <Pressable
                   testID="pick-before-photos"
+                  accessibilityRole="button"
+                  accessibilityLabel="Add photos of the job"
                   onPress={pickBeforePhotos}
                   style={[styles.addPhotoButton, { borderColor: colors.border, backgroundColor: colors.card }]}
                 >
@@ -388,13 +404,35 @@ export default function PostJobScreen() {
               ) : null}
             </View>
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-              Show the provider what needs to be done. Only visible to you and the provider working this job — never shown
-              on the public listing.
+              Photos help providers quote accurately. Avoid faces, documents, valuables and house numbers.
             </Text>
           </View>
 
+          {beforePhotos.length > 0 && !emergency ? (
+            <Card>
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={[styles.switchTitle, { color: colors.foreground }]}>Let providers see photos before quoting</Text>
+                  <Text style={[styles.switchBody, { color: colors.mutedForeground }]}>
+                    {sharePhotos
+                      ? 'Signed-in providers can see them while your job is open.'
+                      : 'Only the provider you hire will see them.'}
+                  </Text>
+                </View>
+                <Switch
+                  testID="switch-share-photos"
+                  accessibilityLabel="Let providers see photos before quoting"
+                  value={sharePhotos}
+                  onValueChange={setSharePhotos}
+                  trackColor={{ true: colors.primary, false: colors.muted }}
+                  thumbColor="#fff"
+                />
+              </View>
+            </Card>
+          ) : null}
+
           <Field
-            label="Price offer (USD)"
+            label="Your budget (USD)"
             icon="cash-outline"
             placeholder="e.g. 180"
             value={price}
@@ -419,6 +457,7 @@ export default function PostJobScreen() {
                 trackColor={{ true: colors.primary, false: colors.muted }}
                 thumbColor="#fff"
                 testID="switch-flexible"
+                accessibilityLabel="Let the provider suggest a time"
               />
             </View>
             {!flexible ? (
@@ -451,7 +490,7 @@ export default function PostJobScreen() {
           <View style={[styles.feeNote, { backgroundColor: colors.primarySoft }]}>
             <Ionicons name="information-circle-outline" size={16} color={colors.primary} />
             <Text style={[styles.feeText, { color: colors.primary }]}>
-              You pay the price you agree in chat — nothing more. Providers pay a 5% platform fee.
+              Posting is free. Providers send you quotes, you choose one, and you pay that provider directly.
             </Text>
           </View>
 

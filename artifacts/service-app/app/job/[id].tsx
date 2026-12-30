@@ -18,21 +18,22 @@ import {
   StatusBadge,
 } from '@/components/AppPrimitives';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { OfferList } from '@/components/OfferList';
+import { QuoteSheet } from '@/components/QuoteSheet';
 import {
   CATEGORY_ICONS,
-  chatIdForJob,
+  categoryLabel,
   EMPTY_JOB_PHOTOS,
   formatScheduledAt,
   formatUsd,
   JobPhotos,
   MAX_JOB_PHOTOS,
   MAX_SPECIAL_REQUIREMENTS_LENGTH,
-  PLATFORM_FEE_RATE,
-  round2,
   timeAgo,
   useServiceApp,
 } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
+import { categoryNotice, requiresLicense } from '@/lib/trades';
 
 function PhotoStrip({ uris }: { uris: string[] }) {
   if (!uris.length) return null;
@@ -45,7 +46,7 @@ function PhotoStrip({ uris }: { uris: string[] }) {
   );
 }
 
-const STEPS = ['Posted', 'Accepted', 'Quote agreed', 'Completed'];
+const STEPS = ['Posted', 'Quotes', 'Confirmed', 'Completed'];
 
 function Timeline({ statusIndex }: { statusIndex: number }) {
   const colors = useColors();
@@ -90,8 +91,12 @@ export default function JobDetailScreen() {
     jobs,
     chats,
     toggleSaved,
-    acceptJob,
     acceptQuote,
+    myOffers,
+    submitOffer,
+    withdrawOffer,
+    releaseJob,
+    cancelJob,
     declineQuote,
     updatePayment,
     completeJob,
@@ -105,7 +110,8 @@ export default function JobDetailScreen() {
   } = useServiceApp();
 
   const job = useMemo(() => jobs.find((j) => j.id === id), [jobs, id]);
-  const [confirm, setConfirm] = useState<null | 'acceptQuote' | 'complete' | 'paid' | 'refund' | 'acceptJob'>(null);
+  const [confirm, setConfirm] = useState<null | 'acceptQuote' | 'complete' | 'paid' | 'refund' | 'release' | 'cancel' | 'withdraw'>(null);
+  const [quoteOpen, setQuoteOpen] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [exactAddress, setExactAddress] = useState<string | null>(null);
@@ -124,6 +130,8 @@ export default function JobDetailScreen() {
   const isEmployerOnJob = job?.employerId === user?.id;
   const isProviderOnJob = job?.employeeId === user?.id;
   const isParticipant = !!job && !!user && (isEmployerOnJob || isProviderOnJob);
+  // The customer may let providers see the photos while they quote.
+  const canSeePhotos = isParticipant || (user?.role === 'provider' && job?.status === 'open' && Boolean(job?.sharePhotos));
   const canAddAfterPhotos = isProviderOnJob && (job?.status === 'accepted' || job?.status === 'completed');
   // The precise address is only unlocked for the provider once the employer
   // has actually accepted them (status 'accepted'/'completed') — merely
@@ -152,7 +160,7 @@ export default function JobDetailScreen() {
   useEffect(() => {
     // Before/after photos are only ever fetched for a job participant — see
     // getJobPhotos / firestore.rules jobs/{jobId}/private/photos.
-    if (!job || !isParticipant) {
+    if (!job || !canSeePhotos) {
       setPhotos(EMPTY_JOB_PHOTOS);
       return;
     }
@@ -163,7 +171,7 @@ export default function JobDetailScreen() {
     return () => {
       cancelled = true;
     };
-  }, [job?.id, isParticipant]);
+  }, [job?.id, canSeePhotos]);
 
   const pickAfterPhotos = async () => {
     if (!job) return;
@@ -242,14 +250,19 @@ export default function JobDetailScreen() {
     );
   }
 
-  const statusIndex = job.status === 'open' || job.status === 'emergency_pending' ? 0 : job.status === 'negotiating' ? 1 : job.status === 'accepted' ? 2 : 3;
+  const statusIndex = job.status === 'emergency_pending' ? 0 : job.status === 'open' ? ((job.offerCount ?? 0) > 0 ? 1 : 0) : job.status === 'negotiating' ? 1 : job.status === 'accepted' ? 2 : 3;
   const saved = user.savedJobIds.includes(job.id);
-  const chatId = chatIdForJob(job.id);
-  const hasChat = chats.some((c) => c.id === chatId);
-  const fee = job.proposedPrice ? round2(job.proposedPrice * PLATFORM_FEE_RATE) : 0;
+  const chat = chats.find((c) => c.jobId === job.id && (!job.employeeId || c.participants.includes(job.employeeId)));
+  const myOffer = myOffers[job.id];
+  const canQuote = user.role === 'provider' && job.status === 'open' && !job.emergency && !isEmployerOnJob;
+  const needsLicense = canQuote && requiresLicense(job.category) && user.licenseStatus !== 'licensed';
+  const canEndMatch = isParticipant && (job.status === 'negotiating' || job.status === 'accepted') && job.paymentStatus !== 'paid';
+  const canCancel = isEmployerOnJob && job.paymentStatus !== 'paid'
+    && ['open', 'emergency_pending', 'negotiating', 'accepted'].includes(job.status);
   const myAccepted = isEmployerOnJob ? job.employerQuoteAccepted : job.employeeQuoteAccepted;
   const otherAccepted = isEmployerOnJob ? job.employeeQuoteAccepted : job.employerQuoteAccepted;
   const otherName = isEmployerOnJob ? job.employeeName ?? 'the provider' : job.employerName;
+  const notice = categoryNotice(job.category);
   const canReview = job.status === 'completed' && isParticipant && !!job.employeeId && !job.reviewedBy.includes(user.id);
   const emergencyStatus =
     job.emergencyRequestStatus === 'pending'
@@ -266,14 +279,6 @@ export default function JobDetailScreen() {
     if (err) setError(err);
   };
 
-  const doAcceptJob = async () => {
-    setBusy(true);
-    setError('');
-    const res = await acceptJob(job.id);
-    setBusy(false);
-    if (res.error) setError(res.error);
-    else if (res.chatId) router.push({ pathname: '/chat/[id]', params: { id: res.chatId } });
-  };
   const respondEmergency = async (response: 'accept' | 'decline') => {
     setBusy(true);
     setError('');
@@ -297,7 +302,13 @@ export default function JobDetailScreen() {
         onBack={() => router.back()}
         right={
           user.role === 'provider' && !isEmployerOnJob ? (
-            <Pressable hitSlop={10} testID="detail-save" onPress={() => toggleSaved(job.id)}>
+            <Pressable
+              hitSlop={10}
+              testID="detail-save"
+              accessibilityRole="button"
+              accessibilityLabel={saved ? 'Remove from saved jobs' : 'Save job'}
+              onPress={() => toggleSaved(job.id)}
+            >
               <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={21} color={saved ? colors.accent : colors.primary} />
             </Pressable>
           ) : undefined
@@ -305,13 +316,21 @@ export default function JobDetailScreen() {
       />
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <Card style={{ gap: 12 }}>
-          <Timeline statusIndex={statusIndex} />
+          {job.status === 'cancelled' ? (
+            <Text testID="job-cancelled" style={[styles.waiting, { color: colors.mutedForeground, textAlign: 'center' }]}>
+              This job was cancelled.
+            </Text>
+          ) : (
+            <Timeline statusIndex={statusIndex} />
+          )}
         </Card>
+
+        {isEmployerOnJob && job.status === 'open' ? <OfferList job={job} /> : null}
         {job.emergency ? (
           <Card style={{ gap: 8, marginTop: 12, borderColor: colors.destructive }}>
-            <Text style={[styles.sectionLabelStrong, { color: colors.destructive }]}>Emergency job</Text>
+            <Text style={[styles.sectionLabelStrong, { color: colors.destructive }]}>Urgent request</Text>
             <Text style={[styles.details, { color: colors.mutedForeground }]}>
-              This is a private, single-provider request—not an emergency service. Call local emergency services for threats to life or public safety.
+              This goes to one nearby provider at a time and is not an emergency service. If there is danger to people or property, call 911.
             </Text>
             {emergencyStatus === 'pending' && job.emergencyRequestedProviderId === user.id ? (
               <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -322,7 +341,7 @@ export default function JobDetailScreen() {
             {isEmployerOnJob ? (
               <Text style={[styles.hint, { color: colors.mutedForeground }]}>
                 {emergencyStatus === 'pending' ? 'Waiting for the selected provider to respond.' :
-                  emergencyStatus === 'no_match' ? 'No eligible provider was found. No request was broadcast.' :
+                  emergencyStatus === 'no_match' ? 'No nearby provider is available right now. You can try again, or cancel and post it as a regular job.' :
                   emergencyStatus ? `Request ${emergencyStatus}.` : 'Finding an eligible provider…'}
               </Text>
             ) : null}
@@ -348,7 +367,7 @@ export default function JobDetailScreen() {
                 {job.title}
               </Text>
               <Text style={[styles.meta, { color: colors.mutedForeground }]}>
-                {job.category} · Posted {timeAgo(job.createdAtMs)}
+                {categoryLabel(job.category)} · Posted {timeAgo(job.createdAtMs)}
               </Text>
             </View>
           </View>
@@ -359,7 +378,7 @@ export default function JobDetailScreen() {
           <View style={[styles.infoStrip, { backgroundColor: colors.background }]}>
             <View style={styles.infoItem}>
               <Text style={[styles.infoLabel, { color: colors.mutedForeground }]}>
-                {job.agreedPrice ? 'Agreed price' : job.proposedPrice ? 'Latest quote' : 'Price offer'}
+                {job.agreedPrice ? 'Agreed price' : job.proposedPrice ? 'Latest quote' : 'Budget'}
               </Text>
               <Text style={[styles.infoValue, { color: colors.foreground }]}>
                 {formatUsd(job.agreedPrice ?? job.proposedPrice ?? job.priceOffer)}
@@ -408,7 +427,7 @@ export default function JobDetailScreen() {
                 testID="input-edit-exact-address"
               />
               <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-                Only shared with you and the accepted provider — never shown on the public listing.
+                Shown only to you and the provider you hire, never on the listing.
               </Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <GhostButton
@@ -424,6 +443,12 @@ export default function JobDetailScreen() {
             </View>
           ) : null}
           <Text style={[styles.details, { color: colors.mutedForeground }]}>{job.details}</Text>
+          {notice && (job.status === 'open' || job.status === 'negotiating') ? (
+            <View style={[styles.notice, { backgroundColor: colors.warningSoft }]}>
+              <Ionicons name="alert-circle-outline" size={15} color={colors.warning} />
+              <Text style={[styles.hint, { color: colors.foreground, flex: 1 }]}>{notice}</Text>
+            </View>
+          ) : null}
         </Card>
 
         <Card style={{ gap: 8, marginTop: 12 }}>
@@ -455,7 +480,7 @@ export default function JobDetailScreen() {
                 testID="input-edit-special-requirements"
               />
               <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-                Optional. Providers can see this before accepting the job.
+                Optional. Providers can see this before quoting.
               </Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <GhostButton
@@ -472,7 +497,7 @@ export default function JobDetailScreen() {
           )}
         </Card>
 
-        {isParticipant && (photos.beforePhotoUrls.length || photos.afterPhotoUrls.length || canAddAfterPhotos) ? (
+        {canSeePhotos && (photos.beforePhotoUrls.length || photos.afterPhotoUrls.length || canAddAfterPhotos) ? (
           <Card style={{ gap: 12, marginTop: 12 }}>
             {photos.beforePhotoUrls.length ? (
               <View style={{ gap: 6 }}>
@@ -504,19 +529,23 @@ export default function JobDetailScreen() {
           <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>People</Text>
           <Pressable
             testID="person-employer"
+            accessibilityRole="button"
+            accessibilityLabel={`View ${job.employerName}'s profile`}
             onPress={() => router.push({ pathname: '/user/[id]', params: { id: job.employerId } })}
             style={({ pressed }) => [styles.personRow, { opacity: pressed ? 0.7 : 1 }]}
           >
             <Avatar name={job.employerName} size={40} />
             <View style={{ flex: 1, gap: 1 }}>
               <Text style={[styles.personName, { color: colors.foreground }]}>{job.employerName}</Text>
-              <Text style={[styles.personRole, { color: colors.mutedForeground }]}>Employer</Text>
+              <Text style={[styles.personRole, { color: colors.mutedForeground }]}>Customer</Text>
             </View>
             <Ionicons name="chevron-forward" size={16} color={colors.mutedForeground} />
           </Pressable>
           {job.employeeId && job.employeeName ? (
             <Pressable
               testID="person-provider"
+              accessibilityRole="button"
+              accessibilityLabel={`View ${job.employeeName}'s profile`}
               onPress={() => router.push({ pathname: '/user/[id]', params: { id: job.employeeId as string } })}
               style={({ pressed }) => [styles.personRow, { opacity: pressed ? 0.7 : 1 }]}
             >
@@ -533,7 +562,7 @@ export default function JobDetailScreen() {
                 <Ionicons name="hourglass-outline" size={16} color={colors.warning} />
               </View>
               <Text style={[styles.personRole, { color: colors.mutedForeground, flex: 1 }]}>
-                Waiting for a provider to accept
+                {job.status === 'cancelled' ? 'No provider was hired' : 'No provider chosen yet'}
               </Text>
             </View>
           )}
@@ -601,15 +630,10 @@ export default function JobDetailScreen() {
           <Card style={{ gap: 6, marginTop: 12 }}>
             <Text style={[styles.sectionLabelStrong, { color: colors.foreground }]}>Payment</Text>
             <KeyValueRow label="Agreed price" value={formatUsd(job.agreedPrice)} strong />
-            <KeyValueRow label="Platform fee (5%, provider)" value={`−${formatUsd(job.platformFee ?? job.agreedPrice * PLATFORM_FEE_RATE)}`} />
-            <KeyValueRow
-              label="Provider receives"
-              value={formatUsd(job.agreedPrice - (job.platformFee ?? round2(job.agreedPrice * PLATFORM_FEE_RATE)))}
-            />
             <View style={styles.badgeRow}>
               <PayBadge status={job.paymentStatus} />
               <Text style={[styles.payNote, { color: colors.mutedForeground }]}>
-                Payment happens outside the app (cash or transfer).
+                Paid directly between you, outside the app. Avoid paying in full before the work is done.
               </Text>
             </View>
             {isEmployerOnJob ? (
@@ -625,23 +649,44 @@ export default function JobDetailScreen() {
           </Card>
         ) : null}
 
-        {error ? <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
+        {error ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
 
         <View style={{ gap: 10, marginTop: 16 }}>
-          {user.role === 'provider' && job.status === 'open' && !isEmployerOnJob ? (
+          {canQuote && myOffer ? (
+            <Card testID="my-quote" style={{ gap: 8 }}>
+              <KeyValueRow label="Your quote" value={formatUsd(myOffer.price)} strong />
+              {myOffer.note ? <Text style={[styles.details, { color: colors.mutedForeground }]}>{myOffer.note}</Text> : null}
+              <Text style={[styles.hint, { color: colors.mutedForeground }]}>
+                Sent {timeAgo(myOffer.updatedAtMs)}. We will let you know when {job.employerName} decides.
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <GhostButton label="Change quote" icon="create-outline" testID="edit-offer" onPress={() => setQuoteOpen(true)} style={{ flex: 1 }} />
+                <GhostButton label="Withdraw" tone="destructive" testID="withdraw-offer" onPress={() => setConfirm('withdraw')} style={{ flex: 1 }} />
+              </View>
+            </Card>
+          ) : null}
+          {canQuote && !myOffer && needsLicense ? (
+            <Card style={{ gap: 10 }}>
+              <Text testID="license-needed" style={[styles.details, { color: colors.foreground }]}>
+                {categoryLabel(job.category)} work needs a license in most states. Add your license number to quote on this job.
+              </Text>
+              <GhostButton label="Add my license" icon="ribbon-outline" testID="add-license" onPress={() => router.push('/profile-edit')} />
+            </Card>
+          ) : null}
+          {canQuote && !myOffer && !needsLicense ? (
             <>
-              <PrimaryButton label="Accept job & start chat" icon="chatbubbles-outline" testID="accept-job" onPress={() => setConfirm('acceptJob')} loading={busy} />
+              <PrimaryButton label="Send a quote" icon="pricetag-outline" testID="send-offer" onPress={() => setQuoteOpen(true)} loading={busy} />
               <Text style={[styles.feeHint, { color: colors.mutedForeground }]}>
-                Free to accept. A 5% platform fee applies only to the final agreed price.
+                Free to send, and no fee if you win the job. Only {job.employerName} sees your quote.
               </Text>
             </>
           ) : null}
-          {hasChat && isParticipant ? (
+          {chat && isParticipant ? (
             <GhostButton
               label="Open conversation"
               icon="chatbubble-ellipses-outline"
               testID="open-chat"
-              onPress={() => router.push({ pathname: '/chat/[id]', params: { id: chatId } })}
+              onPress={() => router.push({ pathname: '/chat/[id]', params: { id: chat.id } })}
             />
           ) : null}
           {isEmployerOnJob && job.status === 'accepted' ? (
@@ -657,27 +702,83 @@ export default function JobDetailScreen() {
           ) : null}
           {job.status === 'completed' && isParticipant && job.reviewedBy.includes(user.id) ? (
             <Text style={[styles.waiting, { color: colors.mutedForeground, textAlign: 'center' }]}>
-              Thanks — you already left a review for this job.
+              Thanks for reviewing this job.
             </Text>
+          ) : null}
+          {canEndMatch ? (
+            <GhostButton
+              label={isEmployerOnJob ? 'Find a different provider' : 'I can no longer do this job'}
+              icon="swap-horizontal-outline"
+              testID="release-job"
+              onPress={() => setConfirm('release')}
+            />
+          ) : null}
+          {canCancel ? (
+            <GhostButton label="Cancel job" icon="close-circle-outline" tone="destructive" testID="cancel-job" onPress={() => setConfirm('cancel')} />
           ) : null}
         </View>
       </ScrollView>
 
+      <QuoteSheet
+        visible={quoteOpen}
+        withNote
+        initial={myOffer?.breakdown}
+        initialNote={myOffer?.note}
+        onClose={() => setQuoteOpen(false)}
+        onSubmit={(breakdown, note) => submitOffer(job.id, breakdown, note)}
+      />
       <ConfirmDialog
-        visible={confirm === 'acceptJob'}
-        title="Accept this job?"
-        body={`You'll start a conversation with ${job.employerName} to agree on the details and price.`}
-        confirmLabel="Accept job"
+        visible={confirm === 'withdraw'}
+        title="Withdraw your quote?"
+        body="The customer will no longer see it. You can send a new one while the job is open."
+        confirmLabel="Withdraw"
+        destructive
         onConfirm={() => {
           setConfirm(null);
-          doAcceptJob();
+          run(() => withdrawOffer(job.id));
+        }}
+        onCancel={() => setConfirm(null)}
+      />
+      <ConfirmDialog
+        visible={confirm === 'release'}
+        title={isEmployerOnJob ? `End the match with ${otherName}?` : 'Leave this job?'}
+        body={isEmployerOnJob
+          ? 'Your job opens up again so you can choose another quote. We will tell them. This does not cancel anything you owe each other under your own agreement.'
+          : 'The job opens up again and we will tell the customer. This does not cancel anything you owe each other under your own agreement.'}
+        confirmLabel={isEmployerOnJob ? 'End match' : 'Leave job'}
+        cancelLabel="Keep"
+        destructive
+        onConfirm={async () => {
+          setConfirm(null);
+          setBusy(true);
+          setError('');
+          const problem = await releaseJob(job.id);
+          setBusy(false);
+          if (problem) setError(problem);
+          // The provider can no longer see this job once they leave it.
+          else if (!isEmployerOnJob) router.replace('/(tabs)/jobs');
+        }}
+        onCancel={() => setConfirm(null)}
+      />
+      <ConfirmDialog
+        visible={confirm === 'cancel'}
+        title="Cancel this job?"
+        body={job.employeeId
+          ? `We will tell ${otherName}. This does not cancel anything you owe each other under your own agreement.`
+          : 'Providers will no longer be able to see it or send quotes. This cannot be undone.'}
+        confirmLabel="Cancel job"
+        cancelLabel="Keep job"
+        destructive
+        onConfirm={() => {
+          setConfirm(null);
+          run(() => cancelJob(job.id));
         }}
         onCancel={() => setConfirm(null)}
       />
       <ConfirmDialog
         visible={confirm === 'acceptQuote'}
         title="Accept this quote?"
-        body={`You're agreeing to "${job.title}" at ${formatUsd(job.proposedPrice)}. After the 5% platform fee (${formatUsd(fee)}), the provider receives ${formatUsd((job.proposedPrice ?? 0) - fee)}. When both sides accept, the job is confirmed.`}
+        body={`You're agreeing to "${job.title}" for ${formatUsd(job.proposedPrice)}, paid directly between you. When both sides accept, the job is confirmed.`}
         confirmLabel="Accept quote"
         onConfirm={() => {
           setConfirm(null);
@@ -761,5 +862,6 @@ const styles = StyleSheet.create({
   error: { fontFamily: 'Inter_500Medium', fontSize: 13, marginTop: 12 },
   feeHint: { fontFamily: 'Inter_400Regular', fontSize: 11.5, textAlign: 'center' },
   photoThumb: { width: 84, height: 84, borderRadius: 10 },
+  notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, borderRadius: 10, padding: 10 },
   addAfterPhotoRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
 });

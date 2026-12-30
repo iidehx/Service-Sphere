@@ -4,8 +4,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Avatar, Card, EmptyState, GhostButton, HeaderBar, PrimaryButton, Screen, SectionTitle, Stars } from '@/components/AppPrimitives';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { formatMonthYear, PublicProfile, Review, timeAgo, useServiceApp } from '@/context/ServiceAppContext';
+import { categoryLabel, formatMonthYear, PublicProfile, Review, timeAgo, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
+import { credentialsLabel } from '@/lib/trades';
 
 function ReviewItem({ review }: { review: Review }) {
   const colors = useColors();
@@ -35,7 +36,8 @@ export default function UserProfileScreen() {
   const colors = useColors();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { user, chats, getUserProfile, blockUser, unblockUser } = useServiceApp();
+  const { user, chats, getUserProfile, blockUser, startDirectChat, unblockUser } = useServiceApp();
+  const [messageError, setMessageError] = useState('');
 
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -62,6 +64,13 @@ export default function UserProfileScreen() {
 
   const isSelf = id === user.id;
   const blocked = id ? user.blockedUserIds.includes(id) : false;
+  const canMessage = user.role === 'employer' && profile?.role === 'provider' && !blocked;
+  const openChat = async () => {
+    if (!id) return;
+    const chatId = sharedChat?.id ?? (await startDirectChat(id)).chatId;
+    if (chatId) router.push({ pathname: '/chat/[id]', params: { id: chatId } });
+    else setMessageError('This person is not accepting messages from you.');
+  };
   const sharedChat = chats.find((c) => c.participants.includes(user.id) && id && c.participants.includes(id));
 
   return (
@@ -82,17 +91,11 @@ export default function UserProfileScreen() {
             </Text>
             <View style={styles.chipRow}>
               <View style={[styles.roleChip, { backgroundColor: colors.primarySoft }]}>
-                <Ionicons name={profile.role === 'employer' ? 'briefcase' : 'construct'} size={12} color={colors.primary} />
+                <Ionicons name={profile.role === 'employer' ? 'home' : 'construct'} size={12} color={colors.primary} />
                 <Text style={[styles.roleChipText, { color: colors.primary }]}>
-                  {profile.role === 'employer' ? 'Employer' : 'Service Provider'}
+                  {profile.role === 'employer' ? 'Customer' : 'Service provider'}
                 </Text>
               </View>
-              {profile.verified ? (
-                <View style={[styles.roleChip, { backgroundColor: colors.successSoft }]}>
-                  <Ionicons name="shield-checkmark" size={12} color={colors.success} />
-                  <Text style={[styles.roleChipText, { color: colors.success }]}>Verified</Text>
-                </View>
-              ) : null}
               {profile.role === 'provider' && (
                 <View style={[styles.roleChip, { backgroundColor: profile.availableForWork ? colors.successSoft : colors.secondary }]}>
                   <View style={[styles.availDot, { backgroundColor: profile.availableForWork ? colors.success : colors.mutedForeground }]} />
@@ -106,7 +109,7 @@ export default function UserProfileScreen() {
               <Stars value={profile.ratingAvg} size={15} />
               <Text style={[styles.ratingText, { color: colors.mutedForeground }]}>
                 {profile.ratingCount > 0
-                  ? `${profile.ratingAvg.toFixed(1)} · ${profile.ratingCount} reviews`
+                  ? `${profile.ratingAvg.toFixed(1)} · ${profile.ratingCount} ${profile.ratingCount === 1 ? 'review' : 'reviews'}`
                   : 'No reviews yet'}
               </Text>
             </View>
@@ -126,10 +129,15 @@ export default function UserProfileScreen() {
               <View style={styles.tagRow}>
                 {profile.categories.map((c) => (
                   <View key={c} style={[styles.tag, { backgroundColor: colors.primarySoft }]}>
-                    <Text style={[styles.tagText, { color: colors.primary }]}>{c}</Text>
+                    <Text style={[styles.tagText, { color: colors.primary }]}>{categoryLabel(c)}</Text>
                   </View>
                 ))}
               </View>
+            ) : null}
+            {profile.role === 'provider' ? (
+              <Text testID="public-credentials" style={[styles.location, { color: colors.mutedForeground, textAlign: 'center' }]}>
+                {credentialsLabel(profile)}{profile.insured ? ' · Says they are insured' : ''}
+              </Text>
             ) : null}
             {profile.role === 'provider' && profile.priceRange ? (
               <Text style={[styles.priceRange, { color: colors.foreground }]}>Typical rate: {profile.priceRange}</Text>
@@ -141,14 +149,15 @@ export default function UserProfileScreen() {
 
           {!isSelf ? (
             <View style={{ gap: 10, marginTop: 14 }}>
-              {sharedChat ? (
+              {sharedChat || canMessage ? (
                 <PrimaryButton
                   label="Message"
                   icon="chatbubble-ellipses-outline"
                   testID="profile-message"
-                  onPress={() => router.push({ pathname: '/chat/[id]', params: { id: sharedChat.id } })}
+                  onPress={openChat}
                 />
               ) : null}
+              {messageError ? <Text style={[styles.location, { color: colors.destructive }]}>{messageError}</Text> : null}
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <GhostButton
                   label="Report"

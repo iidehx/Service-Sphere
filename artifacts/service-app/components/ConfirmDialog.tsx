@@ -31,11 +31,12 @@ export function ConfirmDialog({
     <Modal transparent visible={visible} animationType="fade" onRequestClose={onCancel}>
       <View style={styles.backdrop}>
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Text style={[styles.title, { color: colors.foreground }]}>{title}</Text>
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.foreground }]}>{title}</Text>
           {body ? <Text style={[styles.body, { color: colors.mutedForeground }]}>{body}</Text> : null}
           <View style={styles.row}>
             <Pressable
               testID="confirm-cancel"
+              accessibilityRole="button"
               onPress={onCancel}
               style={({ pressed }) => [styles.button, { borderColor: colors.border, borderWidth: 1, opacity: pressed ? 0.7 : 1 }]}
             >
@@ -43,6 +44,7 @@ export function ConfirmDialog({
             </Pressable>
             <Pressable
               testID="confirm-ok"
+              accessibilityRole="button"
               onPress={onConfirm}
               style={({ pressed }) => [
                 styles.button,

@@ -13,6 +13,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:rules": "firebase emulators:exec --only firestore --project service-app-rules --config firebase.json \"node --test tests/firestore.rules.test.mjs\"",
     "test:password": "node --experimental-strip-types --test tests/passwordPolicy.test.mjs",
+    "test:policies": "node --experimental-strip-types --test tests/contentFilter.test.mjs tests/trades.test.mjs",
+    "build:site": "node --experimental-strip-types scripts/build-site.mjs --draft",
+    "check:launch": "node --experimental-strip-types scripts/check-launch.mjs",
     "test:job-fit": "node --experimental-strip-types --test tests/jobFit.test.mjs"
   },
   "devDependencies": {
@@ -66,6 +69,7 @@
     "zod-validation-error": "^3.4.0"
   },
   "dependencies": {
-    "expo-notifications": "~0.32.17"
+    "expo-notifications": "~0.32.17",
+    "obscenity": "0.4.6"
   }
 }

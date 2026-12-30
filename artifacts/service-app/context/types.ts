@@ -1,10 +1,12 @@
 import { ComponentProps } from 'react';
 import { Ionicons } from '@expo/vector-icons';
+import { TERMS_VERSION } from '../lib/legal';
+import type { Credentials } from '../lib/trades';
 
 export type IconName = ComponentProps<typeof Ionicons>['name'];
 
 export type Role = 'employer' | 'provider';
-export type JobStatus = 'open' | 'emergency_pending' | 'negotiating' | 'accepted' | 'completed';
+export type JobStatus = 'open' | 'emergency_pending' | 'negotiating' | 'accepted' | 'completed' | 'cancelled';
 export type PaymentStatus = 'pending' | 'paid' | 'refunded';
 export type NotificationKind = 'job' | 'quote' | 'payment' | 'review' | 'message' | 'system';
 export type EmergencyRequestStatus = 'pending' | 'accepted' | 'declined' | 'expired';
@@ -84,6 +86,26 @@ export const EMPTY_JOB_PHOTOS: JobPhotos = { beforePhotoUrls: [], afterPhotoUrls
 
 /** Cap on how many photos can be attached per before/after set. */
 export const MAX_JOB_PHOTOS = 6;
+
+/**
+ * One provider's quote on an open job, stored at
+ * `jobs/{jobId}/offers/{providerId}`. Visible only to that provider and the
+ * customer, so providers never see or undercut each other's prices.
+ */
+export type JobOffer = {
+  /** Same as providerId: a provider has at most one live quote per job. */
+  id: string;
+  jobId: string;
+  providerId: string;
+  providerName: string;
+  price: number;
+  breakdown: QuoteBreakdown;
+  note: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+};
+
+export const MAX_OFFER_NOTE_LENGTH = 600;
 
 export type Review = {
   id: string;
@@ -167,6 +189,13 @@ export type Job = {
   paymentStatus: PaymentStatus;
   reviewedBy: string[];
   createdAtMs: number;
+  /** Live quotes on an open job; maintained by the server. */
+  offerCount?: number;
+  /** Customer chose to let providers see the "before" photos while quoting. */
+  sharePhotos?: boolean;
+  /** Who last ended a confirmed match and returned the job to the open list. */
+  releasedBy?: string;
+  cancelledAtMs?: number;
 };
 
 export type ChatMessage = {
@@ -227,7 +256,7 @@ export type PublicProfile = {
   availabilityTimezoneOffsetMinutes?: number;
   availability?: string;
   createdAtMs: number;
-};
+} & Credentials;
 
 export type SessionUser = PublicProfile & {
   email: string;
@@ -236,6 +265,9 @@ export type SessionUser = PublicProfile & {
   blockedUserIds: string[];
   notifyQuotes: boolean;
   availableForWork?: boolean;
+  /** Version of the Terms this member last accepted. */
+  termsVersion?: string;
+  termsAcceptedAtMs?: number;
 };
 
 export type Report = {
@@ -287,14 +319,22 @@ export const REVIEW_TAGS = [
 
 export const REPORT_REASONS = [
   'Inappropriate behavior',
+  'Harassment or discrimination',
   'No-show or cancellation',
   'Payment issue',
   'Spam or scam',
+  'Unlicensed work or false credentials',
   'Safety concern',
   'Other',
 ];
 
-export const PLATFORM_FEE_RATE = 0.05;
+/**
+ * Customers pay providers directly and the app cannot collect a fee, so none is
+ * charged or shown. Before changing this, note that California Labor Code 2777
+ * protects referral platforms only when nothing is deducted from the provider's
+ * rate, and that a new fee needs members' express consent.
+ */
+export const PLATFORM_FEE_RATE = 0;
 export const MAX_SPECIAL_REQUIREMENTS_LENGTH = 1000;
 
 export const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -307,7 +347,11 @@ export const formatUsd = (n: number | null | undefined) => {
 
 export const quoteTotal = (b: QuoteBreakdown) => round2(b.labor + b.materials + b.extraFees);
 
-export const chatIdForJob = (jobId: string) => `chat-${jobId}`;
+/** One conversation per customer/provider pair on a job. */
+export const chatIdForJob = (jobId: string, providerId: string) => `chat-${jobId}-${providerId}`;
+
+/** Stored category keys never change; some need a clearer label. */
+export const categoryLabel = (category: string) => (category === 'Moving' ? 'Moving help' : category);
 
 export function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -408,9 +452,11 @@ export type DemoDb = {
    * per-account security boundary.
    */
   jobPhotos: Record<string, JobPhotos>;
+  /** Quotes keyed by job id, mirroring `jobs/{jobId}/offers`. */
+  offers: Record<string, JobOffer[]>;
 };
 
-export const DEMO_STORAGE_KEY = '@service-app-state-v2';
+export const DEMO_STORAGE_KEY = '@service-app-state-v3';
 
 export function makeSeedDb(): DemoDb {
   const now = Date.now();
@@ -419,6 +465,7 @@ export function makeSeedDb(): DemoDb {
 
   const employer1: DemoUserRecord = {
     id: 'employer-1',
+    termsVersion: TERMS_VERSION,
     name: 'Alex Morgan',
     email: 'alex@demo.serviceapp',
     password: 'password',
@@ -447,13 +494,15 @@ export function makeSeedDb(): DemoDb {
     savedProviderIds: [],
     blockedUserIds: [],
     notifyQuotes: true,
-    verified: true,
+    verified: false,
     availability: 'Weekdays',
     createdAtMs: now - 220 * d,
   };
 
   const provider1: DemoUserRecord = {
     id: 'provider-1',
+    termsVersion: TERMS_VERSION,
+    licenseStatus: 'unlicensed',
     name: 'Jordan Lee',
     email: 'jordan@demo.serviceapp',
     password: 'password',
@@ -486,7 +535,7 @@ export function makeSeedDb(): DemoDb {
     savedProviderIds: [],
     blockedUserIds: [],
     notifyQuotes: true,
-    verified: true,
+    verified: false,
     availableForWork: true,
     availability: 'M-F 8am-6pm',
     createdAtMs: now - 400 * d,
@@ -494,6 +543,7 @@ export function makeSeedDb(): DemoDb {
 
   const employer2: DemoUserRecord = {
     id: 'employer-2',
+    termsVersion: TERMS_VERSION,
     name: 'Taylor Brooks',
     email: 'taylor@demo.serviceapp',
     password: 'password',
@@ -516,6 +566,11 @@ export function makeSeedDb(): DemoDb {
 
   const provider2: DemoUserRecord = {
     id: 'provider-2',
+    termsVersion: TERMS_VERSION,
+    licenseStatus: 'licensed',
+    licenseNumber: 'DEMO-0002',
+    licenseState: 'TX',
+    insured: true,
     name: 'Maria Santos',
     email: 'maria@demo.serviceapp',
     password: 'password',
@@ -547,7 +602,7 @@ export function makeSeedDb(): DemoDb {
     savedProviderIds: [],
     blockedUserIds: [],
     notifyQuotes: true,
-    verified: true,
+    verified: false,
     availableForWork: true,
     availability: 'Weekends only',
     createdAtMs: now - 500 * d,
@@ -555,6 +610,11 @@ export function makeSeedDb(): DemoDb {
 
   const provider3: DemoUserRecord = {
     id: 'provider-3',
+    termsVersion: TERMS_VERSION,
+    licenseStatus: 'licensed',
+    licenseNumber: 'DEMO-0003',
+    licenseState: 'TX',
+    insured: true,
     name: 'Carlos Reyes',
     email: 'carlos@demo.serviceapp',
     password: 'password',
@@ -583,7 +643,7 @@ export function makeSeedDb(): DemoDb {
     savedProviderIds: [],
     blockedUserIds: [],
     notifyQuotes: true,
-    verified: true,
+    verified: false,
     availableForWork: false,
     availability: 'Evenings and Weekends',
     createdAtMs: now - 310 * d,
@@ -591,6 +651,8 @@ export function makeSeedDb(): DemoDb {
 
   const provider4: DemoUserRecord = {
     id: 'provider-4',
+    termsVersion: TERMS_VERSION,
+    licenseStatus: 'unlicensed',
     name: 'Sam Park',
     email: 'sam@demo.serviceapp',
     password: 'password',
@@ -675,7 +737,7 @@ export function makeSeedDb(): DemoDb {
       employerQuoteAccepted: true,
       employeeQuoteAccepted: true,
       agreedPrice: 145,
-      platformFee: 7.25,
+      platformFee: 0,
       paymentStatus: 'paid',
       reviewedBy: [],
       createdAtMs: now - 6 * d,
@@ -684,7 +746,7 @@ export function makeSeedDb(): DemoDb {
 
   const chats: Chat[] = [
     {
-      id: 'chat-job-3',
+      id: 'chat-job-3-provider-1',
       jobId: 'job-3',
       jobTitle: 'Install smart doorbell',
       participants: ['employer-1', 'provider-1'],
@@ -747,7 +809,7 @@ export function makeSeedDb(): DemoDb {
       title: 'Job confirmed',
       body: 'Install smart doorbell is confirmed with Jordan Lee at $145.',
       jobId: 'job-3',
-      chatId: 'chat-job-3',
+      chatId: 'chat-job-3-provider-1',
       read: false,
       createdAtMs: now - 5 * d,
     },
@@ -772,6 +834,21 @@ export function makeSeedDb(): DemoDb {
     sessionUserId: null,
     jobPrivateLocations: {},
     jobPhotos: {},
+    offers: {
+      'job-2': [
+        {
+          id: 'provider-1',
+          jobId: 'job-2',
+          providerId: 'provider-1',
+          providerName: 'Jordan Lee',
+          price: 240,
+          breakdown: { labor: 220, materials: 20, expectedHours: 5, extraFees: 0 },
+          note: 'I can start Saturday morning and bring drop cloths and patching compound.',
+          createdAtMs: now - 3 * h,
+          updatedAtMs: now - 3 * h,
+        },
+      ],
+    },
   };
 }
 
@@ -795,6 +872,11 @@ export function toPublicProfile(u: SessionUser | DemoUserRecord): PublicProfile 
     availabilityUpdatedAtMs: u.availabilityUpdatedAtMs,
     availabilityTimezoneOffsetMinutes: u.availabilityTimezoneOffsetMinutes,
     availability: u.availability,
+    licenseStatus: u.licenseStatus,
+    licenseNumber: u.licenseNumber,
+    licenseState: u.licenseState,
+    insured: u.insured,
+    credentialsCertifiedAtMs: u.credentialsCertifiedAtMs,
     createdAtMs: u.createdAtMs,
   };
 }
@@ -805,17 +887,14 @@ export function isProfileComplete(user: Partial<PublicProfile>): boolean {
   const workArea = user.workArea?.trim() || '';
   const avail = user.availability?.trim() || '';
 
-  const hasShared = name.length >= 2 && workArea.length >= 2 && avail.length >= 2;
+  const hasShared = name.length >= 2 && workArea.length >= 2;
   if (!hasShared) return false;
 
   if (user.role === 'provider') {
     const cats = user.categories || [];
     const price = user.priceRange?.trim() || '';
-    return cats.length > 0 && price.length >= 2;
-  } else if (user.role === 'employer') {
-    const bio = user.bio?.trim() || '';
-    const comp = user.companyInfo?.trim() || '';
-    return bio.length >= 2 || comp.length >= 2;
+    return avail.length >= 2 && cats.length > 0 && price.length >= 2 && Boolean(user.licenseStatus);
   }
-  return false;
+  // Customers only need a name and area, so they can post within a minute.
+  return user.role === 'employer';
 }

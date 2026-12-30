@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useServiceApp, CATEGORIES } from '@/context/ServiceAppContext';
+import { CredentialsFields } from '@/components/CredentialsFields';
+import { CATEGORIES, categoryLabel, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
 import { GhostButton, PrimaryButton, Field, Card, HeaderBar, Screen } from '@/components/AppPrimitives';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
+import { type Credentials, credentialsError } from '@/lib/trades';
 
 export default function OnboardingScreen() {
   const { user, updateProfile, signOutUser } = useServiceApp();
@@ -22,6 +24,13 @@ export default function OnboardingScreen() {
   const [bio, setBio] = useState(user?.bio ?? '');
   const [companyInfo, setCompanyInfo] = useState(user?.companyInfo ?? '');
 
+  const [credentials, setCredentials] = useState<Credentials>({
+    licenseStatus: user?.licenseStatus,
+    licenseNumber: user?.licenseNumber,
+    licenseState: user?.licenseState,
+    insured: user?.insured,
+  });
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -35,13 +44,9 @@ export default function OnboardingScreen() {
         availability.trim().length >= 2,
         categories.length > 0,
         priceRange.trim().length >= 2,
+        credentialsError(credentials, categories) === null,
       ]
-    : [
-        name.trim().length >= 2,
-        workArea.trim().length >= 2,
-        availability.trim().length >= 2,
-        bio.trim().length >= 2 || companyInfo.trim().length >= 2,
-      ];
+    : [name.trim().length >= 2, workArea.trim().length >= 2];
   const completedRequired = requiredChecks.filter(Boolean).length;
   const progressPercent = `${Math.round((completedRequired / requiredChecks.length) * 100)}%` as `${number}%`;
 
@@ -52,22 +57,20 @@ export default function OnboardingScreen() {
     setError('');
     
     if (name.trim().length < 2) return setError('Please enter your full name.');
-    if (workArea.trim().length < 2) return setError('Please enter your primary work area.');
-    if (availability.trim().length < 2) return setError('Please provide your working-time availability.');
+    if (workArea.trim().length < 2) return setError(isProv ? 'Please enter the area you serve.' : 'Please enter your city or neighborhood.');
 
     if (isProv) {
+      if (availability.trim().length < 2) return setError('Please say when you are available.');
       if (categories.length === 0) return setError('Please select at least one service category.');
       if (priceRange.trim().length < 2) return setError('Please provide a typical rate range.');
-    } else {
-      if (bio.trim().length < 2 && companyInfo.trim().length < 2) {
-        return setError('Please provide a short bio or company description.');
-      }
+      const problem = credentialsError(credentials, categories);
+      if (problem) return setError(problem);
     }
 
     setBusy(true);
     const patch = isProv 
-      ? { name: name.trim(), workArea: workArea.trim(), availability: availability.trim(), categories, priceRange: priceRange.trim(), availableForWork, bio: bio.trim() }
-      : { name: name.trim(), workArea: workArea.trim(), availability: availability.trim(), bio: bio.trim(), companyInfo: companyInfo.trim() };
+      ? { name: name.trim(), workArea: workArea.trim(), availability: availability.trim(), categories, priceRange: priceRange.trim(), availableForWork, bio: bio.trim(), ...credentials }
+      : { name: name.trim(), workArea: workArea.trim(), bio: bio.trim(), companyInfo: companyInfo.trim() };
       
     const err = await updateProfile(patch);
     setBusy(false);
@@ -86,14 +89,14 @@ export default function OnboardingScreen() {
 
   return (
     <Screen>
-      <HeaderBar title="Welcome to the Marketplace" right={<GhostButton label="Sign out" onPress={handleSignOut} />} />
+      <HeaderBar title="Welcome" right={<GhostButton label="Sign out" onPress={handleSignOut} />} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={styles.headerWrap}>
           <Text style={[styles.title, { color: colors.foreground }]}>Let's get your profile ready</Text>
           <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
             {isProv 
-              ? "Providers need a complete profile before connecting with clients. Tell us what you do and when you're available."
-              : "Employers need a complete profile so providers know who they're working with."}
+              ? "Customers use this to compare quotes. Tell them what you do, when you're available, and how you're licensed."
+              : "Just your name and area, then you can post your first job."}
           </Text>
           <View style={styles.progressBlock}>
             <View style={[styles.progressTrack, { backgroundColor: colors.secondary }]}>
@@ -112,7 +115,7 @@ export default function OnboardingScreen() {
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Basic Details</Text>
           <Field label="Full Name" icon="person-outline" value={name} onChangeText={setName} placeholder="Your name" testID="ob-name" />
           <Field label={isProv ? "Service Area" : "Location"} icon="location-outline" value={workArea} onChangeText={setWorkArea} placeholder="e.g. Austin, TX" testID="ob-area" />
-          <Field label="Availability Schedule" icon="time-outline" value={availability} onChangeText={setAvailability} placeholder="e.g. Weekdays 9am-5pm" testID="ob-avail" />
+          {isProv ? <Field label="Availability" icon="time-outline" value={availability} onChangeText={setAvailability} placeholder="e.g. Weekdays 9am-5pm" testID="ob-avail" /> : null}
         </Card>
 
         {isProv ? (
@@ -128,6 +131,9 @@ export default function OnboardingScreen() {
                     <Pressable
                       key={c}
                       testID={`ob-cat-${c}`}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: active }}
+                      aria-checked={active}
                       onPress={() => toggleCategory(c)}
                       style={[
                         styles.tag,
@@ -137,7 +143,7 @@ export default function OnboardingScreen() {
                         },
                       ]}
                     >
-                      <Text style={[styles.tagText, { color: active ? '#fff' : colors.mutedForeground }]}>{c}</Text>
+                      <Text style={[styles.tagText, { color: active ? '#fff' : colors.mutedForeground }]}>{categoryLabel(c)}</Text>
                     </Pressable>
                   );
                 })}
@@ -151,6 +157,10 @@ export default function OnboardingScreen() {
               <Text style={[styles.label, { color: colors.mutedForeground }]}>Current Status</Text>
               <Pressable
                 testID="ob-toggle-available"
+                accessibilityRole="switch"
+                accessibilityLabel="Available for work"
+                accessibilityState={{ checked: availableForWork }}
+                aria-checked={availableForWork}
                 onPress={() => setAvailableForWork((v) => !v)}
                 style={[
                   styles.availRow,
@@ -187,13 +197,15 @@ export default function OnboardingScreen() {
           </Card>
         ) : (
           <Card style={styles.section}>
-            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>About You</Text>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>About you (optional)</Text>
             <Field label="Short Bio" icon="document-text-outline" value={bio} onChangeText={setBio} multiline placeholder="Tell providers a bit about yourself..." testID="ob-bio" />
-            <Field label="Company or contact context" icon="business-outline" value={companyInfo} onChangeText={setCompanyInfo} multiline placeholder="Company name, team, or the best context for providers..." testID="ob-company" />
+            <Field label="Company" icon="business-outline" value={companyInfo} onChangeText={setCompanyInfo} multiline placeholder="If you are hiring for a business" testID="ob-company" />
           </Card>
         )}
 
-        {error ? <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
+        {isProv ? <CredentialsFields value={credentials} onChange={setCredentials} /> : null}
+
+        {error ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
         
         <PrimaryButton label="Complete Setup" icon="arrow-forward" onPress={handleComplete} loading={busy} testID="ob-submit" style={styles.submit} />
         <GhostButton

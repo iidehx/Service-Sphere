@@ -4,8 +4,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { Avatar, Card, Field, GhostButton, PrimaryButton, Screen, SectionTitle, Stars } from '@/components/AppPrimitives';
-import { Review, timeAgo, useServiceApp } from '@/context/ServiceAppContext';
+import { categoryLabel, Review, timeAgo, useServiceApp } from '@/context/ServiceAppContext';
 import { useColors } from '@/hooks/useColors';
+import { credentialsLabel } from '@/lib/trades';
 
 function SettingsRow({
   icon,
@@ -31,6 +32,8 @@ function SettingsRow({
       onPress={onPress}
       disabled={!onPress}
       testID={testID}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityLabel={onPress ? label : undefined}
       style={({ pressed }) => [styles.settingsRow, { opacity: pressed && onPress ? 0.7 : 1 }]}
     >
       <View style={[styles.settingsIcon, { backgroundColor: tone === 'destructive' ? colors.destructiveSoft : colors.primarySoft }]}>
@@ -59,7 +62,7 @@ function BlockedRow({ userId }: { userId: string }) {
     <View style={styles.blockedRow}>
       <Avatar name={name} size={32} />
       <Text style={[styles.blockedName, { color: colors.foreground }]}>{name}</Text>
-      <Pressable onPress={() => unblockUser(userId)} hitSlop={8}>
+      <Pressable onPress={() => unblockUser(userId)} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Unblock ${name}`}>
         <Text style={[styles.unblock, { color: colors.primary }]}>Unblock</Text>
       </Pressable>
     </View>
@@ -129,17 +132,11 @@ export default function ProfileScreen() {
           </Text>
           <View style={styles.chipRow}>
             <View style={[styles.roleChip, { backgroundColor: colors.primarySoft }]}>
-              <Ionicons name={isEmployer ? 'briefcase' : 'construct'} size={12} color={colors.primary} />
+              <Ionicons name={isEmployer ? 'home' : 'construct'} size={12} color={colors.primary} />
               <Text style={[styles.roleChipText, { color: colors.primary }]}>
-                {isEmployer ? 'Employer' : 'Service Provider'}
+                {isEmployer ? 'Customer' : 'Service provider'}
               </Text>
             </View>
-            {user.verified ? (
-              <View style={[styles.roleChip, { backgroundColor: colors.successSoft }]}>
-                <Ionicons name="shield-checkmark" size={12} color={colors.success} />
-                <Text style={[styles.roleChipText, { color: colors.success }]}>Verified</Text>
-              </View>
-            ) : null}
             {mode === 'demo' ? (
               <View style={[styles.roleChip, { backgroundColor: colors.accentSoft }]}>
                 <Ionicons name="flask" size={12} color={colors.accent} />
@@ -150,7 +147,7 @@ export default function ProfileScreen() {
           <View style={styles.ratingRow}>
             <Stars value={user.ratingAvg} size={15} />
             <Text style={[styles.ratingText, { color: colors.mutedForeground }]}>
-              {user.ratingCount > 0 ? `${user.ratingAvg.toFixed(1)} · ${user.ratingCount} reviews` : 'No reviews yet'}
+              {user.ratingCount > 0 ? `${user.ratingAvg.toFixed(1)} · ${user.ratingCount} ${user.ratingCount === 1 ? 'review' : 'reviews'}` : 'No reviews yet'}
             </Text>
           </View>
           {user.workArea ? (
@@ -164,10 +161,13 @@ export default function ProfileScreen() {
             <View style={styles.tagRow}>
               {user.categories.map((c) => (
                 <View key={c} style={[styles.tag, { backgroundColor: colors.primarySoft }]}>
-                  <Text style={[styles.tagText, { color: colors.primary }]}>{c}</Text>
+                  <Text style={[styles.tagText, { color: colors.primary }]}>{categoryLabel(c)}</Text>
                 </View>
               ))}
             </View>
+          ) : null}
+          {!isEmployer ? (
+            <Text style={[styles.location, { color: colors.mutedForeground }]}>{credentialsLabel(user)}</Text>
           ) : null}
           {!isEmployer && user.priceRange ? (
             <Text style={[styles.priceRange, { color: colors.foreground }]}>Typical rate: {user.priceRange}</Text>
@@ -210,6 +210,18 @@ export default function ProfileScreen() {
           ) : null}
           <SettingsRow icon="help-buoy-outline" label="Help & safety" onPress={() => router.push('/help')} testID="row-help" />
           <SettingsRow
+            icon="document-text-outline"
+            label="Terms of Service"
+            onPress={() => router.push({ pathname: '/legal/[doc]', params: { doc: 'terms' } })}
+            testID="row-terms"
+          />
+          <SettingsRow
+            icon="lock-closed-outline"
+            label="Privacy Policy"
+            onPress={() => router.push({ pathname: '/legal/[doc]', params: { doc: 'privacy' } })}
+            testID="row-privacy"
+          />
+          <SettingsRow
             icon="trash-outline"
             label="Delete account"
             tone="destructive"
@@ -242,8 +254,8 @@ export default function ProfileScreen() {
             </Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <GhostButton
-                label="Employer view"
-                icon="briefcase-outline"
+                label="Customer view"
+                icon="home-outline"
                 testID="switch-employer"
                 onPress={() => demoSignIn('employer')}
                 style={{ flex: 1 }}
@@ -280,7 +292,8 @@ export default function ProfileScreen() {
             <Ionicons name="warning-outline" size={28} color={colors.destructive} />
             <Text style={[styles.deleteTitle, { color: colors.foreground }]}>Delete your account?</Text>
             <Text style={[styles.deleteBody, { color: colors.mutedForeground }]}>
-              This permanently removes your profile and sign-in account. Your email can be used to create a new account later.
+              This permanently deletes your sign-in, profile, photos, addresses, quotes and open jobs, and ends any job in
+              progress. Finished jobs, messages and reviews stay with the other person, without your name.
             </Text>
             <Field
               label='Type DELETE to confirm'

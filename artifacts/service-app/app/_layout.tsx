@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useRef } from 'react';
-import { Platform } from 'react-native';
+import { Platform, Text, View } from 'react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -18,6 +18,7 @@ import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { ServiceAppContext, ServiceAppProvider, useServiceApp } from '@/context/ServiceAppContext';
 import { EMAIL_VERIFICATION_REQUIRED, isFirebaseConfigured } from '@/lib/firebase';
+import { APP_NAME } from '@/lib/legal';
 import { savePushToken } from '@/lib/pushTokens';
 import { isProfileComplete } from '@/context/types';
 
@@ -73,7 +74,7 @@ function PushRegistrar() {
         // Create a default channel first so the prompt appears correctly.
         if (Platform.OS === 'android') {
           await Notifications.setNotificationChannelAsync('default', {
-            name: 'Service App Notifications',
+            name: `${APP_NAME} notifications`,
             importance: Notifications.AndroidImportance.MAX,
             vibrationPattern: [0, 250, 250, 250],
             lightColor: '#2563EB',
@@ -117,40 +118,47 @@ function PushRegistrar() {
 function RootLayoutNav() {
   const router = useRouter();
   const segments = useSegments();
-  const { ready, user, emailVerified, needsRole } = useServiceApp();
+  const { ready, user, emailVerified, needsRole, needsTerms } = useServiceApp();
   const isInTabs = segments[0] === '(tabs)';
   const isOnLogin = segments[0] === 'login' || segments[0] === undefined;
   const isOnVerification = segments[0] === 'verify-email';
   const isOnOnboarding = segments[0] === 'onboarding';
+  const isOnTerms = segments[0] === 'accept-terms';
+  const isOnLegal = segments[0] === 'legal';
   const isOnProfile = segments[0] === '(tabs)' && segments[1] === 'profile';
   const isOnProfileEdit = segments[0] === 'profile-edit';
 
   useEffect(() => {
-    if (!ready) return;
+    // Anyone can read the legal documents, signed in or not.
+    if (!ready || isOnLegal) return;
 
     const isComplete = user ? isProfileComplete(user) : false;
 
     // Route groups are URL-transparent: both / and /(tabs) display as the
     // root path. Send anonymous users to the explicit login route so the tab
     // navigator is unmounted instead of leaving an empty tab screen behind.
-    if (!user && (isInTabs || isOnVerification || isOnOnboarding)) {
+    if (!user && (isInTabs || isOnVerification || isOnOnboarding || isOnTerms)) {
       router.replace('/login');
+    } else if (user && !needsRole && needsTerms) {
+      if (!isOnTerms) router.replace('/accept-terms');
     } else if (user && !needsRole && EMAIL_VERIFICATION_REQUIRED && !emailVerified && !isOnVerification) {
       router.replace('/verify-email');
     } else if (user && !needsRole && (!EMAIL_VERIFICATION_REQUIRED || emailVerified)) {
       if (!isComplete && !isOnOnboarding && !isOnProfile && !isOnProfileEdit) {
         router.replace('/onboarding');
-      } else if (isComplete && (isOnLogin || isOnOnboarding)) {
+      } else if (isComplete && (isOnLogin || isOnOnboarding || isOnTerms)) {
         router.replace('/(tabs)');
       }
     }
-  }, [emailVerified, isInTabs, isOnLogin, isOnOnboarding, isOnProfile, isOnProfileEdit, isOnVerification, needsRole, ready, router, user]);
+  }, [emailVerified, isInTabs, isOnLegal, isOnLogin, isOnOnboarding, isOnTerms, isOnProfile, isOnProfileEdit, isOnVerification, needsRole, needsTerms, ready, router, user]);
 
   return (
     <Stack screenOptions={{ headerBackTitle: 'Back', headerShown: false }}>
       <Stack.Screen name="index" />
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="onboarding" />
+      <Stack.Screen name="accept-terms" />
+      <Stack.Screen name="legal/[doc]" />
       <Stack.Screen name="post-job" options={{ presentation: 'modal' }} />
       <Stack.Screen name="job/[id]" />
       <Stack.Screen name="chat/[id]" />
@@ -179,6 +187,18 @@ export default function RootLayout() {
   }, [fontsLoaded, fontError]);
 
   if (!fontsLoaded && !fontError) return null;
+
+  // Demo mode ships sample people and reviews. It must never reach the public,
+  // so a release build without its Firebase settings stops here instead.
+  if (!isFirebaseConfigured && !__DEV__) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', padding: 32 }}>
+        <Text accessibilityRole="alert" style={{ fontFamily: 'Inter_500Medium', fontSize: 15, textAlign: 'center' }}>
+          {APP_NAME} could not start because this build is missing its configuration.
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <SafeAreaProvider>

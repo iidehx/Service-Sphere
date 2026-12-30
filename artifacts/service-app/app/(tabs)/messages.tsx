@@ -75,7 +75,7 @@ export default function MessagesScreen() {
             title="No conversations yet"
             body={
               user.role === 'provider'
-                ? 'Accept a job to start chatting with the employer and agree on a quote.'
+                ? 'When a customer messages you or accepts your quote, the conversation appears here.'
                 : 'When a provider accepts one of your jobs, the conversation appears here.'
             }
           />
