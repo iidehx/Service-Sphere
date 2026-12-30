@@ -13,6 +13,11 @@ export type PublicProfileProjection = {
   availabilityUpdatedAtMs?: number;
   availabilityTimezoneOffsetMinutes?: number;
   availability: string;
+  licenseStatus?: string;
+  licenseNumber?: string;
+  licenseState?: string;
+  insured?: boolean;
+  credentialsCertifiedAtMs?: number;
   createdAtMs: number;
 };
 
@@ -63,6 +68,11 @@ export function publicProfileFromUser(
       ? { availabilityTimezoneOffsetMinutes: user.availabilityTimezoneOffsetMinutes }
       : {}),
     availability,
+    ...(typeof user.licenseStatus === "string" ? { licenseStatus: user.licenseStatus } : {}),
+    ...(typeof user.licenseNumber === "string" ? { licenseNumber: user.licenseNumber } : {}),
+    ...(typeof user.licenseState === "string" ? { licenseState: user.licenseState } : {}),
+    ...(typeof user.insured === "boolean" ? { insured: user.insured } : {}),
+    ...(typeof user.credentialsCertifiedAtMs === "number" ? { credentialsCertifiedAtMs: user.credentialsCertifiedAtMs } : {}),
     createdAtMs: user.createdAtMs,
   };
 }

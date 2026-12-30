@@ -7,20 +7,23 @@ import {
   FieldValue,
   getFirestore,
 } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
 import { logger } from "firebase-functions";
-import { auth as authFunctions } from "firebase-functions/v1";
-import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
+import { runWith } from "firebase-functions/v1";
+import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from "firebase-functions/v2/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { publicProfileFromUser } from "./publicProfile.js";
 import { deleteAccountResources } from "./accountDeletion.js";
+import { purgeMemberContent } from "./accountPurge.js";
+import { hasObjectionableContent } from "./contentFilter.js";
 import {
   buildRatingSummary,
   publicReviewFromData,
   type RatingReview,
 } from "./ratingAggregate.js";
 import { rankEmergencyCandidates, usableCoordinates, type BusyJob, type EmergencyCandidate } from "./emergencyMatching.js";
-import { deriveJobPushes, isExpoPushToken } from "./pushNotifications.js";
+import { deriveJobPushes, formatUsd, isExpoPushToken, type JobPush } from "./pushNotifications.js";
 
 initializeApp();
 
@@ -88,37 +91,48 @@ export const deleteAccount = onCall({ cors: true, invoker: "public" }, async (re
  * The tombstone deliberately remains so an old cached session cannot recreate
  * documents for the removed UID.
  */
-export const cleanDeletedAccountProfiles = authFunctions.user().onDelete(async (user) => {
+export const cleanDeletedAccountProfiles = runWith({ timeoutSeconds: 300 }).auth.user().onDelete(async (user) => {
   const db = getFirestore();
   const batch = db.batch();
   batch.delete(db.collection("users").doc(user.uid));
   batch.delete(db.collection("publicProfiles").doc(user.uid));
   batch.delete(db.collection("pushTokens").doc(user.uid));
   await batch.commit();
-  logger.info({ uid: user.uid }, "Cleaned profiles after Auth account deletion");
+  await purgeMemberContent(
+    db,
+    async (prefix) => {
+      await getStorage().bucket().deleteFiles({ prefix, force: true });
+    },
+    user.uid,
+  );
+  logger.info({ uid: user.uid }, "Removed member content after Auth account deletion");
 });
 
 const EMERGENCY_REQUEST_TTL_MS = 15 * 60_000;
+// Several tries are allowed because a customer must be able to move on at once
+// when a provider declines. Each provider is still asked only once per job.
 const EMERGENCY_RATE_WINDOW_MS = 10 * 60_000;
+const EMERGENCY_RATE_LIMIT = 5;
 
 function profileIsComplete(data: Record<string, unknown>, role: "employer" | "provider"): boolean {
   const shared = typeof data.name === "string" && data.name.trim().length >= 2
-    && typeof data.workArea === "string" && data.workArea.trim().length >= 2
-    && typeof data.availability === "string" && data.availability.trim().length >= 2;
-  if (!shared) return false;
+    && typeof data.workArea === "string" && data.workArea.trim().length >= 2;
+  // Same gate as isComplete() in firestore.rules, including the Terms.
+  if (!shared || typeof data.termsVersion !== "string" || data.termsVersion.length === 0) return false;
   if (role === "provider") {
-    return Array.isArray(data.categories) && data.categories.length > 0
-      && typeof data.priceRange === "string" && data.priceRange.trim().length >= 2;
+    return typeof data.availability === "string" && data.availability.trim().length >= 2
+      && Array.isArray(data.categories) && data.categories.length > 0
+      && typeof data.priceRange === "string" && data.priceRange.trim().length >= 2
+      && typeof data.licenseStatus === "string" && data.licenseStatus.length > 0;
   }
-  return (typeof data.bio === "string" && data.bio.trim().length >= 2)
-    || (typeof data.companyInfo === "string" && data.companyInfo.trim().length >= 2);
+  return true;
 }
 
 async function requireActiveProfile(db: Firestore, uid: string, role: "employer" | "provider") {
   const snapshot = await db.collection("users").doc(uid).get();
   const data = snapshot.data() as Record<string, unknown> | undefined;
   if (!data || data.role !== role || data.disabled === true || !profileIsComplete(data, role)) {
-    throw new HttpsError("permission-denied", `An active, complete ${role} profile is required.`);
+    throw new HttpsError("permission-denied", `An active, complete ${role === "employer" ? "customer" : role} profile is required.`);
   }
   return data;
 }
@@ -134,25 +148,35 @@ export const requestEmergencyMatch = onCall({ cors: true, invoker: "public" }, a
   const jobRef = db.collection("jobs").doc(jobId);
   const jobSnap = await jobRef.get();
   const job = jobSnap.data() as Record<string, unknown> | undefined;
-  if (!job || job.employerId !== uid) throw new HttpsError("permission-denied", "Only the job owner can request matching.");
-  if (job.emergency !== true || job.status !== "emergency_pending") throw new HttpsError("failed-precondition", "This job is not open for emergency matching.");
+  if (!job || job.employerId !== uid) throw new HttpsError("permission-denied", "Only the customer can request matching.");
+  if (job.emergency !== true || job.status !== "emergency_pending") throw new HttpsError("failed-precondition", "This job is not open for urgent matching.");
   const scheduledAtMs = new Date(typeof job.scheduledAt === "string" ? job.scheduledAt : "").getTime();
   if (!Number.isFinite(scheduledAtMs) || scheduledAtMs <= now || !usableCoordinates(job.areaCoordinates)) {
-    throw new HttpsError("failed-precondition", "Emergency jobs need a future time and rounded area location.");
+    throw new HttpsError("failed-precondition", "Urgent jobs need a future time and your rounded area.");
   }
 
   const requestRef = db.collection("emergencyRequests").doc(jobId);
   const existing = await requestRef.get();
   const existingData = existing.data();
   if (existingData?.status === "pending" && existingData.expiresAtMs > now) return { matched: true };
+  // Ask each provider at most once per job, so "Find another provider" never
+  // returns to someone who already declined, timed out, or left.
+  const triedProviderIds = new Set<string>([
+    ...(Array.isArray(existingData?.triedProviderIds) ? existingData.triedProviderIds : []),
+    ...(typeof existingData?.providerId === "string" ? [existingData.providerId] : []),
+  ]);
+  const customer = (await db.collection("users").doc(uid).get()).data();
+  const customerBlocked: unknown[] = Array.isArray(customer?.blockedUserIds) ? customer.blockedUserIds : [];
   const rateRef = db.collection("emergencyRateLimits").doc(uid);
   await db.runTransaction(async (transaction) => {
     const rate = await transaction.get(rateRef);
-    const lastRequestAtMs = rate.data()?.lastRequestAtMs;
-    if (typeof lastRequestAtMs === "number" && now - lastRequestAtMs < EMERGENCY_RATE_WINDOW_MS) {
-      throw new HttpsError("resource-exhausted", "Please wait before requesting another emergency match.");
+    const previous: unknown = rate.data()?.requestedAtMs;
+    const recent = (Array.isArray(previous) ? previous : [])
+      .filter((at) => typeof at === "number" && now - at < EMERGENCY_RATE_WINDOW_MS);
+    if (recent.length >= EMERGENCY_RATE_LIMIT) {
+      throw new HttpsError("resource-exhausted", "Please wait a few minutes before requesting another urgent match.");
     }
-    transaction.set(rateRef, { lastRequestAtMs: now });
+    transaction.set(rateRef, { requestedAtMs: [...recent, now] });
   });
 
   const [profilesSnap, activeJobsSnap, pendingRequestsSnap] = await Promise.all([
@@ -176,11 +200,15 @@ export const requestEmergencyMatch = onCall({ cors: true, invoker: "public" }, a
     availabilityUpdatedAtMs: typeof snapshot.data().availabilityUpdatedAtMs === "number" ? snapshot.data().availabilityUpdatedAtMs : 0,
     availabilityTimezoneOffsetMinutes: snapshot.data().availabilityTimezoneOffsetMinutes,
     areaCoordinates: snapshot.data().areaCoordinates,
+    licensed: snapshot.data().licenseStatus === "licensed",
   })).filter((candidate) => {
     const data = profilesSnap.docs.find((snapshot) => snapshot.id === candidate.id)?.data() as Record<string, unknown> | undefined;
     return data?.disabled !== true
       && Boolean(data && profileIsComplete(data, "provider"))
-      && !pendingProviderIds.has(candidate.id);
+      && !pendingProviderIds.has(candidate.id)
+      && !triedProviderIds.has(candidate.id)
+      && !customerBlocked.includes(candidate.id)
+      && !(Array.isArray(data?.blockedUserIds) && data.blockedUserIds.includes(uid));
   });
   const jobs: BusyJob[] = activeJobsSnap.docs.map((snapshot) => snapshot.data());
   const selected = rankEmergencyCandidates({
@@ -194,7 +222,7 @@ export const requestEmergencyMatch = onCall({ cors: true, invoker: "public" }, a
 
   if (!selected) {
     await Promise.all([
-      requestRef.set({ jobId, employerId: uid, status: "no_match", createdAtMs: now, updatedAtMs: now }),
+      requestRef.set({ jobId, employerId: uid, status: "no_match", triedProviderIds: [...triedProviderIds], createdAtMs: now, updatedAtMs: now }),
       jobRef.set({
         emergencyRequestStatus: "no_match",
         emergencyRequestedProviderId: FieldValue.delete(),
@@ -203,8 +231,8 @@ export const requestEmergencyMatch = onCall({ cors: true, invoker: "public" }, a
       db.collection("notifications").doc(`emergency-no-match-${jobId}`).set({
         userId: uid,
         kind: "system",
-        title: "No emergency match found",
-        body: `"${String(job.title ?? "Emergency job")}" was not broadcast. You can review it from your jobs.`,
+        title: "No provider available right now",
+        body: `We could not find a nearby provider for "${String(job.title ?? "your job")}". You can try again or post it as a regular job.`,
         jobId,
         read: false,
         createdAtMs: now,
@@ -233,6 +261,7 @@ export const requestEmergencyMatch = onCall({ cors: true, invoker: "public" }, a
       jobId,
       employerId: uid,
       providerId: selected.id,
+      triedProviderIds: [...triedProviderIds, selected.id],
       status: "pending",
       createdAtMs: now,
       updatedAtMs: now,
@@ -247,14 +276,14 @@ export const requestEmergencyMatch = onCall({ cors: true, invoker: "public" }, a
     transaction.create(notificationRef, {
       userId: selected.id,
       kind: "job",
-      title: "Emergency job request",
-      body: `"${String(job.title ?? "Emergency job")}" needs help nearby. Accept or decline within 15 minutes.`,
+      title: "Urgent job request",
+      body: `"${String(job.title ?? "A job")}" needs help nearby. Accept or decline within 15 minutes.`,
       jobId,
       read: false,
       createdAtMs: now,
     });
   });
-  logger.info({ jobId, providerId: selected.id }, "Created direct emergency request");
+  logger.info({ jobId, providerId: selected.id }, "Created direct urgent request");
   return { matched: true };
 });
 
@@ -273,8 +302,9 @@ export const respondToEmergencyRequest = onCall({ cors: true, invoker: "public" 
   const now = Date.now();
   let chatId: string | undefined;
   let expired = false;
+  const matchChatId = `chat-${jobId}-${uid}`;
   const responseNotificationRef = db.collection("notifications").doc();
-  const messageRef = db.collection("chats").doc(`chat-${jobId}`).collection("messages").doc();
+  const messageRef = db.collection("chats").doc(matchChatId).collection("messages").doc();
   await db.runTransaction(async (transaction) => {
     const reservationRef = db.collection("emergencyProviderReservations").doc(uid);
     const [requestSnap, jobSnap, reservationSnap] = await Promise.all([
@@ -286,7 +316,7 @@ export const respondToEmergencyRequest = onCall({ cors: true, invoker: "public" 
     const job = jobSnap.data();
     if (!requestData || requestData.providerId !== uid) throw new HttpsError("permission-denied", "This request was not sent to you.");
     if (requestData.status === "accepted" && response === "accept") {
-      chatId = `chat-${jobId}`;
+      chatId = matchChatId;
       return;
     }
     if (requestData.status === "declined" && response === "decline") return;
@@ -313,7 +343,7 @@ export const respondToEmergencyRequest = onCall({ cors: true, invoker: "public" 
       transaction.create(responseNotificationRef, {
         userId: requestData.employerId,
         kind: "job",
-        title: "Emergency request declined",
+        title: "Urgent request declined",
         body: "The requested provider declined. You can request another match from the job.",
         jobId,
         read: false,
@@ -324,7 +354,7 @@ export const respondToEmergencyRequest = onCall({ cors: true, invoker: "public" 
     if (!job || job.status !== "emergency_pending" || job.emergencyRequestedProviderId !== uid) {
       throw new HttpsError("failed-precondition", "This job is no longer available.");
     }
-    chatId = `chat-${jobId}`;
+    chatId = matchChatId;
     const providerSnap = await transaction.get(db.collection("users").doc(uid));
     const providerName = providerSnap.data()?.name ?? "Provider";
     transaction.update(requestRef, { status: "accepted", updatedAtMs: now });
@@ -340,7 +370,7 @@ export const respondToEmergencyRequest = onCall({ cors: true, invoker: "public" 
       jobTitle: job.title,
       participants: [job.employerId, uid],
       participantNames: { [job.employerId]: job.employerName, [uid]: providerName },
-      lastMessage: `${providerName} accepted the emergency request. Discuss details and agree on a quote.`,
+      lastMessage: `${providerName} accepted the urgent request. Discuss details and agree on a quote.`,
       lastMessageAtMs: now,
       lastSenderId: uid,
       lastReadAt: { [uid]: now },
@@ -349,14 +379,14 @@ export const respondToEmergencyRequest = onCall({ cors: true, invoker: "public" 
     transaction.set(messageRef, {
       senderId: uid,
       senderName: providerName,
-      text: `${providerName} accepted the emergency request. Discuss details and agree on a quote.`,
+      text: `${providerName} accepted the urgent request. Discuss details and agree on a quote.`,
       kind: "system",
       createdAtMs: now,
     });
     transaction.create(responseNotificationRef, {
       userId: job.employerId,
       kind: "job",
-      title: "Emergency request accepted",
+      title: "Urgent request accepted",
       body: `${providerName} accepted "${job.title}". Open the chat to discuss details.`,
       jobId,
       chatId,
@@ -364,7 +394,7 @@ export const respondToEmergencyRequest = onCall({ cors: true, invoker: "public" 
       createdAtMs: now,
     });
   });
-  if (expired) throw new HttpsError("deadline-exceeded", "This emergency request has expired.");
+  if (expired) throw new HttpsError("deadline-exceeded", "This urgent request has expired.");
   return { chatId };
 });
 
@@ -403,7 +433,7 @@ export const expireEmergencyRequests = onSchedule("every 1 minutes", async () =>
     }
     if (reservationSnap.data()?.jobId === requestData.jobId) transaction.delete(reservationRef);
   })));
-  logger.info({ count: expired.size }, "Expired stale emergency requests");
+  logger.info({ count: expired.size }, "Expired stale urgent requests");
 });
 
 const REVIEW_COLLECTIONS = ["review", "employerReview"] as const;
@@ -564,6 +594,7 @@ export const aggregateProviderRating = onDocumentCreated(
   "jobs/{jobId}/review/{reviewerId}",
   async (event) => {
     if (!event.data) return;
+    await moderateReview(getFirestore(), event.data, event.params.reviewerId, event.params.jobId);
     await updateRatingSummary(
       getFirestore(),
       event.params.jobId,
@@ -578,6 +609,7 @@ export const aggregateEmployerRating = onDocumentCreated(
   "jobs/{jobId}/employerReview/{reviewerId}",
   async (event) => {
     if (!event.data) return;
+    await moderateReview(getFirestore(), event.data, event.params.reviewerId, event.params.jobId);
     await updateRatingSummary(
       getFirestore(),
       event.params.jobId,
@@ -601,22 +633,65 @@ export const sendJobPushNotifications = onDocumentUpdated("jobs/{jobId}", async 
   if (!before || !after) return;
 
   const pushes = deriveJobPushes(before, after);
-  if (pushes.length === 0) return;
+  const title = String(after.title ?? "a job");
+  const cancelled = before.status !== "cancelled" && after.status === "cancelled";
+  if (pushes.length === 0 && !cancelled) return;
 
   const db = getFirestore();
-  // Firestore triggers are delivered at least once; claim the event ID so a
-  // redelivery cannot send the same pushes twice.
+  if (!(await claimEvent(db, event.id, event.params.jobId, pushes.map((push) => push.event)))) return;
+  await Promise.all(
+    pushes
+      .filter((push) => push.inApp)
+      .map((push) => createNotification(db, push.recipientId, "job", push.title, push.body, event.params.jobId)),
+  );
+  if (pushes.some((push) => push.event === "hired")) {
+    await notifyOtherQuoters(db, event.params.jobId, "Job filled", `The customer chose another provider for "${title}".`, String(after.employeeId));
+  } else if (cancelled) {
+    await notifyOtherQuoters(db, event.params.jobId, "Job cancelled", `The customer cancelled "${title}".`, String(after.employeeId ?? ""));
+  }
+  await deliverPushes(db, event.params.jobId, pushes);
+});
+
+/**
+ * Firestore triggers are delivered at least once. Claims the event ID so a
+ * redelivery cannot notify the same people twice.
+ */
+async function claimEvent(db: Firestore, eventId: string, jobId: string, events: string[]): Promise<boolean> {
   try {
-    await db.collection("pushDeliveries").doc(event.id).create({
-      jobId: event.params.jobId,
-      events: pushes.map((push) => push.event),
+    await db.collection("pushDeliveries").doc(eventId).create({
+      jobId,
+      events,
       expireAt: new Date(Date.now() + PUSH_DELIVERY_RETENTION_MS),
     });
+    return true;
   } catch (error) {
-    if ((error as { code?: unknown })?.code === 6) return; // ALREADY_EXISTS
+    if ((error as { code?: unknown })?.code === 6) return false; // ALREADY_EXISTS
     throw error;
   }
+}
 
+async function createNotification(
+  db: Firestore, userId: string, kind: "job" | "quote" | "system", title: string, body: string, jobId?: string,
+): Promise<void> {
+  await db.collection("notifications").add({
+    userId, kind, title, body, ...(jobId ? { jobId } : {}), read: false, createdAtMs: Date.now(),
+  });
+}
+
+/** Providers who quoted should not be left waiting for an answer. */
+/** Tells everyone who quoted, except the hired provider, who is told separately. */
+async function notifyOtherQuoters(
+  db: Firestore, jobId: string, title: string, body: string, hiredId: string,
+): Promise<void> {
+  const offers = await db.collection("jobs").doc(jobId).collection("offers").get();
+  await Promise.all(
+    offers.docs
+      .filter((offer) => offer.id !== hiredId)
+      .map((offer) => createNotification(db, offer.id, "quote", title, body, jobId)),
+  );
+}
+
+async function deliverPushes(db: Firestore, jobId: string, pushes: JobPush[]): Promise<void> {
   const messages: Array<{ recipientId: string; message: Record<string, unknown> }> = [];
   for (const push of pushes) {
     const [userSnapshot, tokenSnapshot] = await Promise.all([
@@ -635,7 +710,7 @@ export const sendJobPushNotifications = onDocumentUpdated("jobs/{jobId}", async 
         body: push.body,
         sound: "default",
         channelId: "default",
-        data: { jobId: event.params.jobId, event: push.event },
+        data: { jobId, event: push.event },
       },
     });
   }
@@ -647,7 +722,7 @@ export const sendJobPushNotifications = onDocumentUpdated("jobs/{jobId}", async 
     body: JSON.stringify(messages.map(({ message }) => message)),
   });
   if (!response.ok) {
-    logger.error("Expo push request failed", { status: response.status, jobId: event.params.jobId });
+    logger.error("Expo push request failed", { status: response.status, jobId });
     return;
   }
 
@@ -656,7 +731,7 @@ export const sendJobPushNotifications = onDocumentUpdated("jobs/{jobId}", async 
     data?: Array<{ status?: string; details?: { error?: string } }>;
   };
   logger.info("Sent job push notifications", {
-    jobId: event.params.jobId,
+    jobId,
     events: pushes.map((push) => push.event),
     tickets: (result.data ?? []).map((ticket) => ticket.details?.error ?? ticket.status),
   });
@@ -667,4 +742,118 @@ export const sendJobPushNotifications = onDocumentUpdated("jobs/{jobId}", async 
       }
     }),
   );
+}
+
+/** Keeps the job's quote count current and tells the customer about new quotes. */
+export const onJobOfferWritten = onDocumentWritten("jobs/{jobId}/offers/{providerId}", async (event) => {
+  const { jobId, providerId } = event.params;
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  const db = getFirestore();
+  const jobRef = db.collection("jobs").doc(jobId);
+  const job = (await jobRef.get()).data();
+  if (!job) return;
+
+  // Recounted rather than incremented so retries cannot skew it.
+  const offerCount = (await jobRef.collection("offers").count().get()).data().count;
+  if (job.offerCount !== offerCount) await jobRef.update({ offerCount });
+
+  if (after && hasObjectionableContent(after.note)) {
+    await event.data?.after.ref.update({ note: "" });
+    await fileAutomaticReport(db, providerId, "The content filter removed a quote note.", jobId);
+  }
+  if (!after || job.status !== "open" || (before && before.price === after.price)) return;
+  if (!(await claimEvent(db, event.id, jobId, ["quote_proposed"]))) return;
+  const title = before ? "Quote updated" : "New quote received";
+  const body = `${after.providerName} quoted ${formatUsd(after.price)} for "${job.title}".`;
+  await createNotification(db, job.employerId, "quote", title, body, jobId);
+  await deliverPushes(db, jobId, [{ event: "quote_proposed", recipientId: job.employerId, title, body, isQuoteUpdate: true }]);
+});
+
+const REMOVED_TEXT = "Removed: this broke the Community Guidelines.";
+const REPORT_RETENTION_MS = 2 * 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * The app blocks objectionable text before sending. These triggers repeat the
+ * check on the server for anyone who bypasses the app, remove the text, and put
+ * the account in front of a human reviewer.
+ */
+async function fileAutomaticReport(db: Firestore, reportedUserId: string, message: string, jobId?: string): Promise<void> {
+  await db.collection("reports").add({
+    reporterId: "automatic-filter",
+    reportedUserId,
+    ...(jobId ? { jobId } : {}),
+    reason: "Objectionable content",
+    message,
+    createdAtMs: Date.now(),
+  });
+}
+
+export const moderateMessage = onDocumentCreated("chats/{chatId}/messages/{messageId}", async (event) => {
+  const message = event.data?.data();
+  if (!event.data || !message || !hasObjectionableContent(message.text)) return;
+  const db = getFirestore();
+  await event.data.ref.update({ text: REMOVED_TEXT });
+  const chatRef = db.collection("chats").doc(event.params.chatId);
+  if ((await chatRef.get()).data()?.lastMessage === message.text) await chatRef.update({ lastMessage: REMOVED_TEXT });
+  await fileAutomaticReport(db, String(message.senderId), "The content filter removed a chat message.");
+});
+
+// Covers edits too, so a clean post cannot be changed into an abusive one.
+export const moderateJob = onDocumentWritten("jobs/{jobId}", async (event) => {
+  const before = event.data?.before.data();
+  const job = event.data?.after.data();
+  if (!event.data || !job || (job.status !== "open" && job.status !== "emergency_pending")) return;
+  const text = [job.title, job.details, job.specialRequirements];
+  if (before && [before.title, before.details, before.specialRequirements].every((value, index) => value === text[index])) return;
+  if (!hasObjectionableContent(...text)) return;
+  await event.data.after.ref.update({
+    title: "Removed job", details: REMOVED_TEXT, specialRequirements: "", status: "cancelled", cancelledAtMs: Date.now(),
+  });
+  await fileAutomaticReport(getFirestore(), String(job.employerId), "The content filter removed a job post.", event.params.jobId);
+});
+
+/** Runs before the review is copied onto the public profile. The rating stays. */
+async function moderateReview(db: Firestore, review: DocumentSnapshot, reviewerId: string, jobId: string): Promise<void> {
+  const data = review.data();
+  if (!hasObjectionableContent(data?.comment, data?.jobTitle)) return;
+  await review.ref.update({ comment: REMOVED_TEXT, jobTitle: "Removed job" });
+  await fileAutomaticReport(db, reviewerId, "The content filter removed a review comment.", jobId);
+}
+
+const PROFILE_TEXT_FIELDS = ["workArea", "bio", "companyInfo", "priceRange", "availability"] as const;
+
+export const moderateProfile = onDocumentWritten("publicProfiles/{uid}", async (event) => {
+  const profile = event.data?.after.data();
+  if (!profile) return;
+  const db = getFirestore();
+  // Real surnames can trip a word filter, so a person decides about names.
+  if (event.data?.before.data()?.name !== profile.name && hasObjectionableContent(profile.name)) {
+    await fileAutomaticReport(db, event.params.uid, "Please check this member's name. Nothing was removed.");
+  }
+  const flagged = PROFILE_TEXT_FIELDS.filter((field) => hasObjectionableContent(profile[field]));
+  if (flagged.length === 0) return;
+  const cleared = Object.fromEntries(flagged.map((field) => [field, ""]));
+  const batch = db.batch();
+  batch.update(db.collection("users").doc(event.params.uid), cleared);
+  batch.update(db.collection("publicProfiles").doc(event.params.uid), cleared);
+  await batch.commit();
+  await fileAutomaticReport(db, event.params.uid, "The content filter removed profile text.");
+});
+
+/** Apple and Google expect timely action on reports, so alert admins at once. */
+export const alertAdminsOfReport = onDocumentCreated("reports/{reportId}", async (event) => {
+  const report = event.data?.data();
+  if (!event.data || !report) return;
+  const db = getFirestore();
+  await event.data.ref.update({ expireAt: new Date(Date.now() + REPORT_RETENTION_MS) });
+  if (!(await claimEvent(db, event.id, String(report.jobId ?? ""), ["report"]))) return;
+  const admins = await db.collection("admins").get();
+  const title = "New report to review";
+  const body = `${String(report.reason)}. Review it within 24 hours.`;
+  await Promise.all(admins.docs.map((admin) => createNotification(db, admin.id, "system", title, body)));
+  await deliverPushes(db, String(report.jobId ?? ""), admins.docs.map((admin) => ({
+    event: "report" as const, recipientId: admin.id, title, body, isQuoteUpdate: false,
+  })));
+  logger.warn("New member report", { reportId: event.params.reportId, reason: report.reason });
 });

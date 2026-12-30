@@ -77,7 +77,9 @@ service cloud.firestore {
           'companyInfo', 'bio', 'avatarUrl', 'ratingAvg', 'ratingCount',
           'recentReviews', 'savedJobIds', 'savedProviderIds', 'blockedUserIds',
           'notifyQuotes', 'verified', 'availableForWork', 'availability', 'areaCoordinates', 'createdAtMs',
-          'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes', 'disabled'
+          'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes', 'disabled',
+          'licenseStatus', 'licenseNumber', 'licenseState', 'insured', 'credentialsCertifiedAtMs',
+          'termsVersion', 'termsAcceptedAtMs'
         ])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.email is string && data.email.size() <= 320
@@ -104,7 +106,37 @@ service cloud.firestore {
           && data.availabilityTimezoneOffsetMinutes <= 840
         ))
         && data.createdAtMs is number
+        && data.get('termsVersion', '') is string && data.get('termsVersion', '').size() <= 40
+        && data.get('termsAcceptedAtMs', 0) is number
+        && validCredentials(data)
         && validAreaCoordinates(data);
+    }
+
+    // Trades licensed for hire in most or all states. Keep in sync with
+    // LICENSE_REQUIRED_CATEGORIES in lib/trades.ts and functions/src/trades.ts.
+    function licenseRequiredCategories() {
+      return ['Plumbing', 'Electrical', 'Pest Control'];
+    }
+
+    // Self-reported by providers and always shown as such.
+    function validCredentials(data) {
+      return data.get('licenseStatus', 'unlicensed') in ['licensed', 'unlicensed']
+        && data.get('licenseNumber', '') is string && data.get('licenseNumber', '').size() <= 40
+        && data.get('licenseState', '') is string && data.get('licenseState', '').matches('^([A-Z]{2})?$')
+        && data.get('insured', false) is bool
+        && data.get('credentialsCertifiedAtMs', 0) is number
+        && (data.get('licenseStatus', 'unlicensed') != 'licensed'
+          || (data.get('licenseNumber', '').size() >= 3 && data.get('licenseState', '').size() == 2));
+    }
+
+    function holdsRequiredLicense(category) {
+      return !(category in licenseRequiredCategories())
+        || get(userPath(request.auth.uid)).data.get('licenseStatus', '') == 'licensed';
+    }
+
+    // Blocking is enforced here, not only in the app.
+    function isNotBlockedBy(userId) {
+      return !(request.auth.uid in get(userPath(userId)).data.get('blockedUserIds', []));
     }
 
     function validAreaCoordinates(data) {
@@ -130,7 +162,8 @@ service cloud.firestore {
           'name', 'role', 'workArea', 'categories', 'priceRange', 'companyInfo',
           'bio', 'avatarUrl', 'ratingAvg', 'ratingCount', 'recentReviews',
           'verified', 'availableForWork', 'availability', 'areaCoordinates', 'createdAtMs',
-          'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes'
+          'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes',
+          'licenseStatus', 'licenseNumber', 'licenseState', 'insured', 'credentialsCertifiedAtMs'
         ])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && validRole(data.role)
@@ -152,6 +185,7 @@ service cloud.firestore {
           && data.availabilityTimezoneOffsetMinutes <= 840
         ))
         && data.createdAtMs is number
+        && validCredentials(data)
         && validAreaCoordinates(data);
     }
 
@@ -181,19 +215,28 @@ service cloud.firestore {
         && request.resource.data.get('availabilityUpdatedAtMs', 0) == privateProfile.get('availabilityUpdatedAtMs', 0)
         && request.resource.data.get('availabilityTimezoneOffsetMinutes', 0) == privateProfile.get('availabilityTimezoneOffsetMinutes', 0)
         && request.resource.data.availability == privateProfile.availability
+        && request.resource.data.get('licenseStatus', '') == privateProfile.get('licenseStatus', '')
+        && request.resource.data.get('licenseNumber', '') == privateProfile.get('licenseNumber', '')
+        && request.resource.data.get('licenseState', '') == privateProfile.get('licenseState', '')
+        && request.resource.data.get('insured', false) == privateProfile.get('insured', false)
+        && request.resource.data.get('credentialsCertifiedAtMs', 0) == privateProfile.get('credentialsCertifiedAtMs', 0)
         && request.resource.data.createdAtMs == privateProfile.createdAtMs;
     }
 
     function isProfileComplete(data) {
       let isProv = data.role == 'provider';
-      let hasShared = data.name.size() >= 2 && data.workArea.size() >= 2 && data.availability.size() >= 2;
-      let hasProvFields = data.categories.size() > 0 && data.priceRange.size() >= 2;
-      let hasEmpFields = data.bio.size() >= 2 || data.companyInfo.size() >= 2;
-      return hasShared && (isProv ? hasProvFields : hasEmpFields);
+      let hasShared = data.name.size() >= 2 && data.workArea.size() >= 2;
+      let hasProvFields = data.get('availability', '').size() >= 2
+        && data.categories.size() > 0 && data.priceRange.size() >= 2
+        && data.get('licenseStatus', '') != '';
+      return hasShared && (!isProv || hasProvFields);
     }
 
+    // Members must accept the Terms before creating or seeing any
+    // user-generated content (Google Play UGC policy, Apple 1.2).
     function isComplete() {
-      return isProfileComplete(get(userPath(request.auth.uid)).data);
+      return get(userPath(request.auth.uid)).data.get('termsVersion', '') != ''
+        && isProfileComplete(get(userPath(request.auth.uid)).data);
     }
 
     // Rating summaries are maintained by the trusted Firebase Functions trigger
@@ -202,14 +245,17 @@ service cloud.firestore {
       return [
         'name', 'workArea', 'categories', 'priceRange', 'companyInfo', 'bio',
         'avatarUrl', 'savedJobIds', 'savedProviderIds', 'blockedUserIds',
-        'notifyQuotes', 'availableForWork', 'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes', 'availability', 'areaCoordinates'
+        'notifyQuotes', 'availableForWork', 'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes', 'availability', 'areaCoordinates',
+        'licenseStatus', 'licenseNumber', 'licenseState', 'insured', 'credentialsCertifiedAtMs',
+        'termsVersion', 'termsAcceptedAtMs'
       ];
     }
 
     function publicEditableFields() {
       return [
         'name', 'workArea', 'categories', 'priceRange', 'companyInfo', 'bio',
-        'avatarUrl', 'availableForWork', 'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes', 'availability', 'areaCoordinates'
+        'avatarUrl', 'availableForWork', 'emergencyOptIn', 'availabilityUpdatedAtMs', 'availabilityTimezoneOffsetMinutes', 'availability', 'areaCoordinates',
+        'licenseStatus', 'licenseNumber', 'licenseState', 'insured', 'credentialsCertifiedAtMs'
       ];
     }
 
@@ -257,6 +303,21 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Append-only evidence that a member accepted the Terms or certified their
+    // credentials, timestamped by the server. Never editable, even by admins.
+    match /legalRecords/{recordId} {
+      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isSelf(request.resource.data.uid)
+        && !isPendingDeletion(request.auth.uid)
+        && request.resource.data.keys().hasAll(['uid', 'kind', 'version', 'details', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'kind', 'version', 'details', 'createdAt'])
+        && request.resource.data.kind in ['terms', 'credentials']
+        && request.resource.data.version is string && request.resource.data.version.size() <= 40
+        && request.resource.data.details is map && request.resource.data.details.size() <= 6
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
     function isJobEmployer() {
       return resource.data.employerId == request.auth.uid;
     }
@@ -278,7 +339,7 @@ service cloud.firestore {
         ])
         && request.resource.data.keys().hasOnly([
           'title', 'category', 'details', 'specialRequirements', 'priceOffer', 'scheduledAt', 'location',
-          'leaveTimeToEmployee', 'emergency', 'areaCoordinates', 'employerId', 'employerName',
+          'leaveTimeToEmployee', 'emergency', 'areaCoordinates', 'sharePhotos', 'employerId', 'employerName',
           'status', 'paymentStatus', 'employerQuoteAccepted', 'employeeQuoteAccepted',
           'reviewedBy', 'createdAtMs'
         ])
@@ -293,6 +354,7 @@ service cloud.firestore {
         && validLocationValue(request.resource.data.location)
         && request.resource.data.leaveTimeToEmployee is bool
         && request.resource.data.emergency is bool
+        && request.resource.data.get('sharePhotos', false) is bool
         && (!request.resource.data.emergency || (
           request.resource.data.leaveTimeToEmployee == false
           && request.resource.data.keys().hasAny(['areaCoordinates'])
@@ -334,16 +396,60 @@ service cloud.firestore {
       return value is string && value.size() <= 1000;
     }
 
-    function isProviderClaim() {
-      return isProvider()
-        && resource.data.get('emergency', false) == false
+    // Only the customer can take a job off the open list, by choosing one of
+    // the quotes providers sent. The job must copy that quote exactly, so a
+    // customer cannot commit a provider to a price the provider never offered.
+    function validHire(jobId) {
+      let offer = get(/databases/$(database)/documents/jobs/$(jobId)/offers/$(request.resource.data.employeeId)).data;
+      return isJobEmployer()
         && resource.data.status == 'open'
-        && resource.data.get('employeeId', null) == null
-        && request.resource.data.get('employeeId', null) == request.auth.uid
-        && request.resource.data.get('employeeName', '') == currentUserName()
-        && request.resource.data.status == 'negotiating'
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['employeeId', 'employeeName', 'status']);
+        && request.resource.data.status == 'accepted'
+        && request.resource.data.employeeId == offer.providerId
+        && request.resource.data.employeeName == offer.providerName
+        && request.resource.data.proposedPrice == offer.price
+        && request.resource.data.agreedPrice == offer.price
+        && request.resource.data.quoteBreakdown == offer.breakdown
+        && request.resource.data.quoteBy == offer.providerId
+        && request.resource.data.employerQuoteAccepted == true
+        && request.resource.data.employeeQuoteAccepted == true
+        && request.resource.data.platformFee is number
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'employeeId', 'employeeName', 'status', 'proposedPrice', 'agreedPrice', 'quoteBreakdown',
+          'quoteBy', 'employerQuoteAccepted', 'employeeQuoteAccepted', 'platformFee'
+        ]);
+    }
+
+    // Either side can end a match that has not been paid. The job goes back to
+    // the open list (or back to urgent matching) with the match cleared.
+    function validRelease() {
+      let urgent = resource.data.get('emergency', false);
+      return isJobParticipant()
+        && resource.data.status in ['negotiating', 'accepted']
+        && resource.data.paymentStatus != 'paid'
+        && request.resource.data.status == (urgent ? 'emergency_pending' : 'open')
+        && request.resource.data.paymentStatus == 'pending'
+        && request.resource.data.releasedBy == request.auth.uid
+        && request.resource.data.employerQuoteAccepted == false
+        && request.resource.data.employeeQuoteAccepted == false
+        && !request.resource.data.keys().hasAny([
+          'employeeId', 'employeeName', 'proposedPrice', 'agreedPrice', 'quoteBreakdown', 'quoteBy',
+          'platformFee', 'emergencyRequestedProviderId', 'emergencyRequestExpiresAtMs'
+        ])
+        && (!urgent || request.resource.data.emergencyRequestStatus == 'declined')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'paymentStatus', 'releasedBy', 'employeeId', 'employeeName', 'proposedPrice', 'agreedPrice',
+          'quoteBreakdown', 'quoteBy', 'employerQuoteAccepted', 'employeeQuoteAccepted', 'platformFee',
+          'emergencyRequestStatus', 'emergencyRequestedProviderId', 'emergencyRequestExpiresAtMs'
+        ]);
+    }
+
+    function validCancellation() {
+      return isJobEmployer()
+        && resource.data.status in ['open', 'emergency_pending', 'negotiating', 'accepted']
+        && resource.data.paymentStatus != 'paid'
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.cancelledAtMs is number
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAtMs']);
     }
 
     function isEmployerJobEdit() {
@@ -372,7 +478,7 @@ service cloud.firestore {
 
     function validQuoteProposal() {
       return isJobParticipant()
-        && resource.data.status != 'accepted' && resource.data.status != 'completed'
+        && resource.data.status == 'negotiating'
         && request.resource.data.status == 'negotiating'
         && request.resource.data.quoteBy == request.auth.uid
         && request.resource.data.proposedPrice is number && request.resource.data.proposedPrice > 0
@@ -487,6 +593,20 @@ service cloud.firestore {
         && data.createdAtMs is number;
     }
 
+    // Each status change goes straight to the one check that can allow it.
+    // Trying every check in turn ran past Firestore's limit of 1,000
+    // expressions per request, which refuses the write whatever its merits.
+    function validJobUpdate(jobId) {
+      let from = resource.data.status;
+      let to = request.resource.data.status;
+      return to == 'cancelled' ? validCancellation()
+        : from in ['open', 'emergency_pending'] ? (to == 'accepted' ? validHire(jobId) : isEmployerJobEdit())
+        : to in ['open', 'emergency_pending'] ? validRelease()
+        : from == 'negotiating' ? (validQuoteProposal() || validQuoteAcceptance() || validQuoteDecline())
+        : from != to ? validCompletion()
+        : (validPaymentUpdate() || validReviewMarker(jobId));
+    }
+
     match /jobs/{jobId} {
       // Employer privacy: an employer may only read jobs they own — never
       // another employer's job, whether via a collection query, a direct
@@ -510,18 +630,42 @@ service cloud.firestore {
           || isJobProvider()
         );
       allow create: if isActive() && isComplete() && isEmployer() && validJobCreate();
-      allow update: if isActive() && isComplete() && (
-        isProviderClaim()
-        || isEmployerJobEdit()
-        || validQuoteProposal()
-        || validQuoteAcceptance()
-        || validQuoteDecline()
-        || validPaymentUpdate()
-        || validCompletion()
-        || validReviewMarker(jobId)
-      );
+      allow update: if isActive() && isComplete() && validJobUpdate(jobId);
       allow delete: if isActive() && isComplete() && isJobEmployer()
         && (resource.data.status == 'open' || resource.data.status == 'emergency_pending');
+
+      // Providers quote privately: each sees only their own quote, the customer
+      // sees all of them, and nobody can quote for someone else.
+      match /offers/{providerId} {
+        function offerJob() {
+          return get(/databases/$(database)/documents/jobs/$(jobId)).data;
+        }
+        function validOffer(data) {
+          return data.keys().hasAll(['jobId', 'providerId', 'providerName', 'price', 'breakdown', 'note', 'createdAtMs', 'updatedAtMs'])
+            && data.keys().hasOnly(['jobId', 'providerId', 'providerName', 'price', 'breakdown', 'note', 'createdAtMs', 'updatedAtMs'])
+            && data.jobId == jobId
+            && data.providerId == request.auth.uid
+            && data.providerName == currentUserName()
+            && data.price is number && data.price > 0 && data.price <= 1000000
+            && data.breakdown.keys().hasOnly(['labor', 'materials', 'expectedHours', 'extraFees'])
+            && data.breakdown.labor >= 0 && data.breakdown.materials >= 0
+            && data.breakdown.expectedHours >= 0 && data.breakdown.extraFees >= 0
+            && data.price - (data.breakdown.labor + data.breakdown.materials + data.breakdown.extraFees) < 0.02
+            && data.price - (data.breakdown.labor + data.breakdown.materials + data.breakdown.extraFees) > -0.02
+            && data.note is string && data.note.size() <= 600
+            && data.createdAtMs is number && data.updatedAtMs is number;
+        }
+
+        allow read: if isActive() && isComplete()
+          && (isSelf(providerId) || offerJob().employerId == request.auth.uid);
+        allow create, update: if isSelf(providerId) && isActive() && isComplete() && isProvider()
+          && offerJob().status == 'open'
+          && offerJob().get('emergency', false) == false
+          && holdsRequiredLicense(offerJob().category)
+          && isNotBlockedBy(offerJob().employerId)
+          && validOffer(request.resource.data);
+        allow delete: if isSelf(providerId) && isActive();
+      }
 
       match /review/{reviewerId} {
         allow read: if isActive() && isComplete();
@@ -609,6 +753,7 @@ service cloud.firestore {
 
         allow read: if isActive() && isComplete() && (
           (docId == 'photos' && isPhotosParticipant())
+          || (docId == 'photos' && isProvider() && job().status == 'open' && job().get('sharePhotos', false) == true)
           || isPrivateParticipant()
         );
         allow create, update: if isActive() && isComplete() && isJobOwner()
@@ -646,6 +791,11 @@ service cloud.firestore {
       }
     }
 
+    // Lets a provider list their own quotes across every job.
+    match /{path=**}/offers/{offerId} {
+      allow read: if isActive() && resource.data.providerId == request.auth.uid;
+    }
+
     function otherParticipant(participants) {
       return participants[0] == request.auth.uid ? participants[1] : participants[0];
     }
@@ -670,19 +820,18 @@ service cloud.firestore {
     }
 
     function validJobChatCreate() {
-      let job = get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data;
+      // getAfter: the customer opens the chat in the same batch that hires.
+      let job = getAfter(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data;
       return request.resource.data.jobId != ''
         && job.employerId in request.resource.data.participants
-        && (
-          job.get('employeeId', null) == request.auth.uid
-          || (job.status == 'open' && job.get('employeeId', null) == null && isProvider())
-        );
+        && job.get('employeeId', '') in request.resource.data.participants;
     }
 
     function validDirectChatCreate() {
       return request.resource.data.jobId == ''
         && isEmployer()
-        && get(profilePath(otherParticipant(request.resource.data.participants))).data.role == 'provider';
+        && get(profilePath(otherParticipant(request.resource.data.participants))).data.role == 'provider'
+        && isNotBlockedBy(otherParticipant(request.resource.data.participants));
     }
 
     function validChatMetadataUpdate() {
@@ -716,6 +865,7 @@ service cloud.firestore {
           && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
         allow create: if isActive() && isComplete()
           && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants
+          && isNotBlockedBy(otherParticipant(get(/databases/$(database)/documents/chats/$(chatId)).data.participants))
           && request.resource.data.keys().hasOnly(['senderId', 'senderName', 'text', 'kind', 'createdAtMs'])
           && request.resource.data.keys().hasAll(['senderId', 'senderName', 'text', 'kind', 'createdAtMs'])
           && request.resource.data.senderId == request.auth.uid

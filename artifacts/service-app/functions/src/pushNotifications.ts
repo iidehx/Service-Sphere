@@ -8,6 +8,9 @@
 
 export type JobPushEvent =
   | "emergency_requested"
+  | "hired"
+  | "job_released"
+  | "job_cancelled"
   | "job_accepted"
   | "quote_proposed"
   | "quote_accepted"
@@ -15,7 +18,8 @@ export type JobPushEvent =
   | "payment_updated"
   | "payment_refunded"
   | "job_completed"
-  | "review_submitted";
+  | "review_submitted"
+  | "report";
 
 export type JobPush = {
   event: JobPushEvent;
@@ -24,6 +28,11 @@ export type JobPush = {
   body: string;
   /** Quote pushes respect the recipient's "Quote notifications" setting. */
   isQuoteUpdate: boolean;
+  /**
+   * Also write the in-app notification. Used when the client cannot, because
+   * the recipient is no longer (or not yet) a participant on the job.
+   */
+  inApp?: boolean;
 };
 
 type JobData = Record<string, unknown>;
@@ -45,7 +54,7 @@ export function deriveJobPushes(before: JobData, after: JobData): JobPush[] {
   const title = text(after.title, "Job");
   const employerId = text(after.employerId, "");
   const employeeId = text(after.employeeId, "");
-  const employerName = text(after.employerName, "Employer");
+  const employerName = text(after.employerName, "The customer");
   const employeeName = text(after.employeeName, "Provider");
   const nameOf = (uid: string) => (uid === employerId ? employerName : employeeName);
   const otherThan = (uid: string) => (uid === employerId ? employeeId : employerId);
@@ -58,9 +67,49 @@ export function deriveJobPushes(before: JobData, after: JobData): JobPush[] {
     pushes.push({
       event: "emergency_requested",
       recipientId: after.emergencyRequestedProviderId,
-      title: "Emergency job request",
+      title: "Urgent job request",
       body: `"${title}" needs help nearby. Accept or decline within 15 minutes.`,
       isQuoteUpdate: false,
+    });
+  }
+
+  // The customer chose this provider's quote: open -> accepted in one step.
+  const hired = !before.employeeId && Boolean(employeeId) && after.status === "accepted";
+  if (hired) {
+    pushes.push({
+      event: "hired",
+      recipientId: employeeId,
+      title: "You got the job",
+      body: `${employerName} accepted your quote for "${title}".`,
+      isQuoteUpdate: false,
+      inApp: true,
+    });
+  }
+
+  const previousProviderId = text(before.employeeId, "");
+  if (previousProviderId && !employeeId) {
+    const releasedBy = text(after.releasedBy, "");
+    const byProvider = releasedBy === previousProviderId;
+    pushes.push({
+      event: "job_released",
+      recipientId: byProvider ? employerId : previousProviderId,
+      title: byProvider ? "Your provider left the job" : "The customer ended this match",
+      body: byProvider
+        ? `${text(before.employeeName, "The provider")} can no longer do "${title}". It is open for quotes again.`
+        : `${employerName} ended the match on "${title}".`,
+      isQuoteUpdate: false,
+      inApp: true,
+    });
+  }
+
+  if (before.status !== "cancelled" && after.status === "cancelled" && employeeId) {
+    pushes.push({
+      event: "job_cancelled",
+      recipientId: employeeId,
+      title: "Job cancelled",
+      body: `${employerName} cancelled "${title}".`,
+      isQuoteUpdate: false,
+      inApp: true,
     });
   }
 
@@ -92,7 +141,7 @@ export function deriveJobPushes(before: JobData, after: JobData): JobPush[] {
     });
   }
 
-  const acceptedBy = [
+  const acceptedBy = hired ? [] : [
     before.employerQuoteAccepted !== true && after.employerQuoteAccepted === true ? employerId : null,
     before.employeeQuoteAccepted !== true && after.employeeQuoteAccepted === true ? employeeId : null,
   ].filter((uid): uid is string => Boolean(uid));

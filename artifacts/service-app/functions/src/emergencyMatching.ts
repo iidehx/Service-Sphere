@@ -1,3 +1,5 @@
+import { requiresLicense } from "./trades.js";
+
 export type CoarseCoordinates = { latE2: number; lngE2: number };
 
 export type EmergencyCandidate = {
@@ -10,6 +12,8 @@ export type EmergencyCandidate = {
   availabilityUpdatedAtMs: number;
   availabilityTimezoneOffsetMinutes?: number;
   areaCoordinates?: CoarseCoordinates;
+  /** Listed a trade license; needed for regulated categories. */
+  licensed?: boolean;
 };
 
 export type BusyJob = {
@@ -90,6 +94,7 @@ export function rankEmergencyCandidates(input: {
       && candidate.emergencyOptIn
       && candidate.availabilityUpdatedAtMs >= freshnessCutoff
       && candidate.categories.includes(input.category)
+      && (candidate.licensed === true || !requiresLicense(input.category))
       && usableCoordinates(candidate.areaCoordinates)
       && distanceMiles(candidate.areaCoordinates, input.location) <= MAX_EMERGENCY_DISTANCE_MILES
       && scheduleAllows(candidate.availability, new Date(input.requestedAtMs), candidate.availabilityTimezoneOffsetMinutes)

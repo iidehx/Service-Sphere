@@ -23,7 +23,23 @@ const accepted = {
 };
 const summary = (pushes) => pushes.map(({ event, recipientId }) => `${event}->${recipientId}`);
 
-test("a provider claiming a job notifies the employer", () => {
+test("choosing a quote tells the provider once, in the app and by push", () => {
+  const pushes = deriveJobPushes(open, accepted);
+  assert.deepEqual(summary(pushes), ["hired->provider"]);
+  assert.equal(pushes[0].inApp, true);
+});
+
+test("ending a match notifies the side that did not end it", () => {
+  assert.deepEqual(summary(deriveJobPushes(accepted, { ...open, releasedBy: "provider" })), ["job_released->employer"]);
+  assert.deepEqual(summary(deriveJobPushes(accepted, { ...open, releasedBy: "employer" })), ["job_released->provider"]);
+});
+
+test("cancelling notifies the hired provider, and nobody when no one was hired", () => {
+  assert.deepEqual(summary(deriveJobPushes(accepted, { ...accepted, status: "cancelled" })), ["job_cancelled->provider"]);
+  assert.deepEqual(deriveJobPushes(open, { ...open, status: "cancelled" }), []);
+});
+
+test("a provider accepting an urgent request notifies the customer", () => {
   assert.deepEqual(summary(deriveJobPushes(open, negotiating)), ["job_accepted->employer"]);
 });
 

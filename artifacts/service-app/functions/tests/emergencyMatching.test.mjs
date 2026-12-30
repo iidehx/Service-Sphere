@@ -14,6 +14,7 @@ const candidate = (id, latE2, extra = {}) => ({
   availabilityUpdatedAtMs: now,
   availabilityTimezoneOffsetMinutes: 0,
   areaCoordinates: { latE2, lngE2: -9774 },
+  licensed: true,
   ...extra,
 });
 
@@ -48,6 +49,22 @@ test("excludes stale, opted-out, unavailable, unlocated, off-schedule, and busy 
     nowMs: now,
   });
   assert.deepEqual(ranked.map(({ id }) => id), ["eligible"]);
+});
+
+test("regulated trades only match providers who listed a license", () => {
+  const rank = (category) => rankEmergencyCandidates({
+    candidates: [
+      candidate("licensed", 3027, { categories: [category] }),
+      candidate("unlicensed", 3027, { categories: [category], licensed: false }),
+    ],
+    jobs: [],
+    category,
+    location: { latE2: 3026, lngE2: -9774 },
+    requestedAtMs: at,
+    nowMs: now,
+  }).map(({ id }) => id);
+  assert.deepEqual(rank("Plumbing"), ["licensed"]);
+  assert.deepEqual(rank("Cleaning"), ["licensed", "unlicensed"]);
 });
 
 test("schedule conflict excludes overlaps but permits the two-hour boundary", () => {

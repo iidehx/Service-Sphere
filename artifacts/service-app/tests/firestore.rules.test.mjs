@@ -9,6 +9,7 @@ import {
 import {
   addDoc,
   collection,
+  collectionGroup,
   deleteDoc,
   deleteField,
   doc,
@@ -17,6 +18,7 @@ import {
   limit,
   orderBy,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
@@ -47,6 +49,9 @@ const privateUser = (role, name, extra = {}) => ({
   verified: false,
   availableForWork: true,
   availability: 'Weekdays 9-5',
+  ...(role === 'provider' ? { licenseStatus: 'unlicensed' } : {}),
+  termsVersion: '2026-12-30',
+  termsAcceptedAtMs: now,
   createdAtMs: now,
   ...extra,
 });
@@ -66,6 +71,7 @@ const publicProfile = (role, name, extra = {}) => ({
   verified: false,
   availableForWork: true,
   availability: 'Weekdays 9-5',
+  ...(role === 'provider' ? { licenseStatus: 'unlicensed' } : {}),
   createdAtMs: now,
   ...extra,
 });
@@ -88,6 +94,39 @@ const job = (overrides = {}) => ({
   employeeQuoteAccepted: false,
   reviewedBy: [],
   createdAtMs: now,
+  ...overrides,
+});
+
+const breakdown = { labor: 150, materials: 20, expectedHours: 3, extraFees: 5 };
+const offer = (jobId, providerId, providerName, overrides = {}) => ({
+  jobId, providerId, providerName, price: 175, breakdown, note: 'Can start Monday.', createdAtMs: now, updatedAtMs: now, ...overrides,
+});
+const hire = (providerId, providerName, overrides = {}) => ({
+  employeeId: providerId,
+  employeeName: providerName,
+  status: 'accepted',
+  proposedPrice: 175,
+  agreedPrice: 175,
+  quoteBreakdown: breakdown,
+  quoteBy: providerId,
+  employerQuoteAccepted: true,
+  employeeQuoteAccepted: true,
+  platformFee: 0,
+  ...overrides,
+});
+const release = (uid, overrides = {}) => ({
+  status: 'open',
+  paymentStatus: 'pending',
+  releasedBy: uid,
+  employeeId: deleteField(),
+  employeeName: deleteField(),
+  proposedPrice: deleteField(),
+  agreedPrice: deleteField(),
+  quoteBreakdown: deleteField(),
+  quoteBy: deleteField(),
+  platformFee: deleteField(),
+  employerQuoteAccepted: false,
+  employeeQuoteAccepted: false,
   ...overrides,
 });
 
@@ -650,12 +689,15 @@ test('only the owning employer can edit a job location, and only while it is sti
   await assertSucceeds(updateDoc(doc(employer, 'jobs/open-job'), { location: 'Downtown Austin' }));
 });
 
-test('a newly registered employer can publish a scheduled job for providers to browse and claim', async () => {
+test('a newly registered customer can post a job, receive a quote and hire', async () => {
   const employer = dbFor('new-employer');
   const provider = dbFor('new-provider');
   const employerSignup = writeBatch(employer);
   employerSignup.set(doc(employer, 'users/new-employer'), privateUser('employer', 'New Employer'));
   employerSignup.set(doc(employer, 'publicProfiles/new-employer'), publicProfile('employer', 'New Employer'));
+  employerSignup.set(doc(employer, 'legalRecords/new-employer-terms'), {
+    uid: 'new-employer', kind: 'terms', version: '2026-12-30', details: {}, createdAt: serverTimestamp(),
+  });
   await assertSucceeds(employerSignup.commit());
 
   const providerSignup = writeBatch(provider);
@@ -677,13 +719,8 @@ test('a newly registered employer can publish a scheduled job for providers to b
 
   const browseResults = await getDocs(query(collection(provider, 'jobs'), where('status', '==', 'open'), limit(200)));
   assert.ok(browseResults.docs.some((result) => result.id === 'new-calendar-job'));
-  await assertSucceeds(
-    updateDoc(doc(provider, 'jobs/new-calendar-job'), {
-      employeeId: 'new-provider',
-      employeeName: 'New Provider',
-      status: 'negotiating',
-    }),
-  );
+  await assertSucceeds(setDoc(doc(provider, 'jobs/new-calendar-job/offers/new-provider'), offer('new-calendar-job', 'new-provider', 'New Provider')));
+  await assertSucceeds(updateDoc(liveJob, hire('new-provider', 'New Provider')));
 });
 
 test('an employer can read only jobs they own — never another employer\'s, by get, query, or a direct job-detail lookup', async () => {
@@ -786,20 +823,227 @@ test('providers can browse any employer\'s open jobs and keep access to jobs the
   await assertFails(getDocs(collection(provider, 'jobs')));
 });
 
-test('providers can claim open work but cannot alter ownership or unrelated job fields', async () => {
+test('providers cannot take a job themselves or alter ownership and payment fields', async () => {
   await seed();
   const provider = dbFor('provider');
   const other = dbFor('other');
-  await assertSucceeds(
+  // Regression: any provider used to be able to lock every open job this way.
+  await assertFails(
     updateDoc(doc(provider, 'jobs/open-job'), {
       employeeId: 'provider',
       employeeName: 'Pat Provider',
       status: 'negotiating',
     }),
   );
+  await assertFails(updateDoc(doc(provider, 'jobs/open-job'), hire('provider', 'Pat Provider')));
   await assertFails(updateDoc(doc(other, 'jobs/open-job'), { title: 'Stolen job title' }));
   await assertFails(updateDoc(doc(provider, 'jobs/accepted-job'), { employerId: 'provider' }));
   await assertFails(updateDoc(doc(provider, 'jobs/accepted-job'), { paymentStatus: 'paid' }));
+});
+
+test('quotes are private between each provider and the customer', async () => {
+  await seed();
+  const provider = dbFor('provider');
+  const other = dbFor('other');
+  const employer = dbFor('employer');
+  const mine = 'jobs/open-job/offers/provider';
+  await assertSucceeds(setDoc(doc(provider, mine), offer('open-job', 'provider', 'Pat Provider')));
+  await assertSucceeds(setDoc(doc(other, 'jobs/open-job/offers/other'), offer('open-job', 'other', 'Other Provider')));
+
+  // The customer compares them all; a provider sees only their own.
+  const all = await assertSucceeds(getDocs(collection(employer, 'jobs/open-job/offers')));
+  assert.equal(all.size, 2);
+  await assertSucceeds(getDoc(doc(provider, mine)));
+  await assertFails(getDoc(doc(provider, 'jobs/open-job/offers/other')));
+  await assertFails(getDocs(collection(provider, 'jobs/open-job/offers')));
+  await assertFails(getDocs(collection(dbFor('other-employer'), 'jobs/open-job/offers')));
+
+  // A provider can list their own quotes across every job, and nobody else's.
+  const own = await assertSucceeds(getDocs(query(collectionGroup(provider, 'offers'), where('providerId', '==', 'provider'))));
+  assert.equal(own.size, 1);
+  await assertFails(getDocs(query(collectionGroup(provider, 'offers'), where('providerId', '==', 'other'))));
+  await assertFails(getDocs(collectionGroup(provider, 'offers')));
+
+  await assertSucceeds(deleteDoc(doc(provider, mine)));
+  await assertFails(deleteDoc(doc(provider, 'jobs/open-job/offers/other')));
+});
+
+test('quotes must be honest, well formed and on an open job', async () => {
+  await seed();
+  const provider = dbFor('provider');
+  const ref = doc(provider, 'jobs/open-job/offers/provider');
+  const good = (overrides) => offer('open-job', 'provider', 'Pat Provider', overrides);
+  await assertFails(setDoc(doc(provider, 'jobs/open-job/offers/other'), offer('open-job', 'other', 'Other Provider')));
+  await assertFails(setDoc(ref, good({ providerName: 'Somebody Else' })));
+  await assertFails(setDoc(ref, good({ price: 20 }))); // does not match the breakdown
+  await assertFails(setDoc(ref, good({ price: -5, breakdown: { ...breakdown, labor: -30 } })));
+  await assertFails(setDoc(ref, good({ note: 'x'.repeat(601) })));
+  await assertFails(setDoc(ref, good({ verified: true })));
+  await assertFails(setDoc(doc(dbFor('employer'), 'jobs/open-job/offers/employer'), offer('open-job', 'employer', 'Emma Employer')));
+  await assertFails(setDoc(doc(provider, 'jobs/accepted-job/offers/provider'), offer('accepted-job', 'provider', 'Pat Provider')));
+  await assertSucceeds(setDoc(ref, good()));
+});
+
+test('regulated trades need a license number before quoting', async () => {
+  await seed();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'jobs/plumbing-job'), job({ category: 'Plumbing' }));
+    await updateDoc(doc(db, 'users/other'), { licenseStatus: 'licensed', licenseNumber: 'M-12345', licenseState: 'TX' });
+  });
+  await assertFails(setDoc(doc(dbFor('provider'), 'jobs/plumbing-job/offers/provider'), offer('plumbing-job', 'provider', 'Pat Provider')));
+  await assertSucceeds(setDoc(doc(dbFor('other'), 'jobs/plumbing-job/offers/other'), offer('plumbing-job', 'other', 'Other Provider')));
+});
+
+test('license claims must be complete and identical on both profiles', async () => {
+  await seed();
+  const provider = dbFor('provider');
+  const save = (privateChange, publicChange = privateChange) => {
+    const batch = writeBatch(provider);
+    batch.update(doc(provider, 'users/provider'), privateChange);
+    batch.update(doc(provider, 'publicProfiles/provider'), publicChange);
+    return batch.commit();
+  };
+  const licensed = { licenseStatus: 'licensed', licenseNumber: 'M-12345', licenseState: 'TX', insured: true, credentialsCertifiedAtMs: now };
+  await assertFails(save({ licenseStatus: 'licensed' }));
+  await assertFails(save({ ...licensed, licenseState: 'Texas' }));
+  await assertFails(save(licensed, { ...licensed, licenseNumber: 'DIFFERENT' }));
+  await assertFails(save({ verified: true }));
+  await assertSucceeds(save(licensed));
+});
+
+test('only the customer can hire, and only at the price the provider quoted', async () => {
+  await seed();
+  const employer = dbFor('employer');
+  const provider = dbFor('provider');
+  await assertSucceeds(setDoc(doc(provider, 'jobs/open-job/offers/provider'), offer('open-job', 'provider', 'Pat Provider')));
+  const ref = doc(employer, 'jobs/open-job');
+  await assertFails(updateDoc(ref, hire('other', 'Other Provider'))); // never quoted
+  await assertFails(updateDoc(ref, hire('provider', 'Pat Provider', { proposedPrice: 1, agreedPrice: 1 })));
+  await assertFails(updateDoc(ref, hire('provider', 'Pat Provider', { title: 'Changed scope' })));
+  await assertFails(updateDoc(doc(dbFor('other-employer'), 'jobs/open-job'), hire('provider', 'Pat Provider')));
+
+  // Hiring and opening the conversation happen together.
+  const batch = writeBatch(employer);
+  batch.update(ref, hire('provider', 'Pat Provider'));
+  batch.set(doc(employer, 'chats/chat-open-job-provider'), {
+    jobId: 'open-job',
+    jobTitle: 'Deep clean a two-bedroom apartment',
+    participants: ['employer', 'provider'],
+    participantNames: { employer: 'Emma Employer', provider: 'Pat Provider' },
+    lastMessage: 'Hired',
+    lastMessageAtMs: now,
+    lastSenderId: 'employer',
+    lastReadAt: { employer: now },
+    createdAtMs: now,
+  });
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(getDoc(doc(provider, 'jobs/open-job')));
+  await assertFails(getDoc(doc(dbFor('other'), 'jobs/open-job')));
+});
+
+test('either side can end an unpaid match, which reopens the job and hides the address again', async () => {
+  await seed();
+  const employer = dbFor('employer');
+  const provider = dbFor('provider');
+  await assertSucceeds(setDoc(doc(employer, 'jobs/accepted-job/private/location'), { address: '1 Main St' }));
+  await assertSucceeds(getDoc(doc(provider, 'jobs/accepted-job/private/location')));
+
+  await assertFails(updateDoc(doc(dbFor('other'), 'jobs/accepted-job'), release('other')));
+  await assertFails(updateDoc(doc(provider, 'jobs/accepted-job'), release('employer'))); // blaming the other side
+  await assertFails(updateDoc(doc(provider, 'jobs/accepted-job'), release('provider', { priceOffer: 1 })));
+  await assertSucceeds(updateDoc(doc(provider, 'jobs/accepted-job'), release('provider')));
+  await assertFails(getDoc(doc(provider, 'jobs/accepted-job/private/location')));
+
+  // Regression: a stuck negotiation had no way out for the customer.
+  await assertSucceeds(updateDoc(doc(employer, 'jobs/quote-job'), release('employer')));
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'jobs/other-employer-accepted-job'), { paymentStatus: 'paid' });
+  });
+  await assertFails(updateDoc(doc(dbFor('other'), 'jobs/other-employer-accepted-job'), release('other')));
+});
+
+test('urgent jobs return to matching, not to the open list, when a match ends', async () => {
+  await seed();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'jobs/urgent-job'), job({
+      emergency: true, status: 'negotiating', employeeId: 'provider', employeeName: 'Pat Provider',
+      areaCoordinates: { latE2: 3027, lngE2: -9774 }, emergencyRequestStatus: 'accepted', emergencyRequestedProviderId: 'provider',
+      emergencyRequestExpiresAtMs: now,
+    }));
+  });
+  const ref = doc(dbFor('employer'), 'jobs/urgent-job');
+  const cleared = { emergencyRequestStatus: 'declined', emergencyRequestedProviderId: deleteField(), emergencyRequestExpiresAtMs: deleteField() };
+  await assertFails(updateDoc(ref, release('employer', cleared)));
+  await assertSucceeds(updateDoc(ref, release('employer', { ...cleared, status: 'emergency_pending' })));
+});
+
+test('only the customer can cancel, only before payment, and a cancelled job stays closed', async () => {
+  await seed();
+  const employer = dbFor('employer');
+  const cancelled = { status: 'cancelled', cancelledAtMs: now };
+  await assertFails(updateDoc(doc(dbFor('provider'), 'jobs/accepted-job'), cancelled));
+  await assertSucceeds(updateDoc(doc(employer, 'jobs/open-job'), cancelled));
+  await assertSucceeds(updateDoc(doc(employer, 'jobs/accepted-job'), cancelled));
+  await assertFails(updateDoc(doc(employer, 'jobs/open-job'), { status: 'open' }));
+  await assertFails(updateDoc(doc(employer, 'jobs/completed-job'), cancelled));
+  await assertFails(setDoc(doc(dbFor('provider'), 'jobs/open-job/offers/provider'), offer('open-job', 'provider', 'Pat Provider')));
+});
+
+test('members must accept the Terms before seeing or creating marketplace content', async () => {
+  await seed();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'users/employer'), { termsVersion: deleteField() });
+  });
+  const employer = dbFor('employer');
+  await assertFails(setDoc(doc(employer, 'jobs/no-terms-job'), job()));
+  await assertFails(getDoc(doc(employer, 'publicProfiles/provider')));
+  const accept = writeBatch(employer);
+  accept.update(doc(employer, 'users/employer'), { termsVersion: '2026-12-30', termsAcceptedAtMs: now });
+  accept.set(doc(employer, 'legalRecords/employer-terms'), {
+    uid: 'employer', kind: 'terms', version: '2026-12-30', details: {}, createdAt: serverTimestamp(),
+  });
+  await assertSucceeds(accept.commit());
+  await assertSucceeds(setDoc(doc(employer, 'jobs/terms-job'), job()));
+});
+
+test('consent records cannot be forged, backdated, changed or deleted', async () => {
+  await seed();
+  const employer = dbFor('employer');
+  const record = { uid: 'employer', kind: 'terms', version: '2026-12-30', details: {}, createdAt: serverTimestamp() };
+  await assertFails(setDoc(doc(employer, 'legalRecords/forged'), { ...record, uid: 'provider' }));
+  await assertFails(setDoc(doc(employer, 'legalRecords/backdated'), { ...record, createdAt: new Date(2020, 0, 1) }));
+  await assertSucceeds(setDoc(doc(employer, 'legalRecords/mine'), record));
+  await assertSucceeds(getDoc(doc(employer, 'legalRecords/mine')));
+  await assertFails(getDoc(doc(dbFor('provider'), 'legalRecords/mine')));
+  await assertFails(updateDoc(doc(employer, 'legalRecords/mine'), { version: 'none' }));
+  await assertFails(deleteDoc(doc(employer, 'legalRecords/mine')));
+});
+
+test('blocking is enforced by the server, not just hidden in the app', async () => {
+  await seed();
+  const provider = dbFor('provider');
+  const message = (senderId, senderName) => ({ senderId, senderName, text: 'Hello', kind: 'text', createdAtMs: now });
+  const thread = 'chats/chat-open-job/messages';
+  await assertSucceeds(addDoc(collection(provider, thread), message('provider', 'Pat Provider')));
+  await assertSucceeds(updateDoc(doc(dbFor('employer'), 'users/employer'), { blockedUserIds: ['provider'] }));
+  await assertFails(addDoc(collection(provider, thread), message('provider', 'Pat Provider')));
+  await assertFails(setDoc(doc(provider, 'jobs/open-job/offers/provider'), offer('open-job', 'provider', 'Pat Provider')));
+});
+
+test('providers see job photos while quoting only when the customer allows it', async () => {
+  await seed();
+  const employer = dbFor('employer');
+  const provider = dbFor('provider');
+  const photos = { beforePhotoUrls: ['https://example.test/1.jpg'] };
+  await assertSucceeds(setDoc(doc(employer, 'jobs/open-job/private/photos'), photos));
+  await assertFails(getDoc(doc(provider, 'jobs/open-job/private/photos')));
+  await assertSucceeds(setDoc(doc(employer, 'jobs/shared-job'), job({ sharePhotos: true })));
+  await assertSucceeds(setDoc(doc(employer, 'jobs/shared-job/private/photos'), photos));
+  await assertSucceeds(getDoc(doc(provider, 'jobs/shared-job/private/photos')));
+  await assertFails(getDoc(doc(provider, 'jobs/shared-job/private/location')));
+  await assertFails(getDoc(doc(dbFor('other-employer'), 'jobs/shared-job/private/photos')));
 });
 
 test('emergency jobs are hidden from other providers and cannot be claimed through the normal path', async () => {
@@ -912,7 +1156,7 @@ test('incomplete accounts cannot bypass onboarding through chats or messages', a
     const db = context.firestore();
     await setDoc(
       doc(db, 'users/incomplete-employer'),
-      privateUser('employer', 'Incomplete Employer', { availability: '' }),
+      privateUser('employer', 'Incomplete Employer', { workArea: '' }),
     );
   });
 
