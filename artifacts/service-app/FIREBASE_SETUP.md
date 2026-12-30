@@ -56,7 +56,7 @@ Follow these steps once to go live.
 1. Build → **Firestore Database** → Create database → **Production mode** → pick a region.
 2. Open the **Rules** tab and replace the contents with the rules from
    [`firestore.rules`](./firestore.rules) in this folder → **Publish**.
-3. No composite indexes are needed — the app only uses single-field queries.
+3. Deploy the indexes: `firebase deploy --only firestore:indexes`. Ratings, quotes and urgent requests need them.
 
 
 ### Publish the active ruleset

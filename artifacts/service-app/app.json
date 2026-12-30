@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "Service App",
+    "name": "Service Sphere",
     "slug": "service-app",
     "owner": "odeh20003",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/service-app-mark.png",
     "scheme": "service-app",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
       "image": "./assets/images/service-app-mark.png",
@@ -16,10 +16,18 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.serviceapp.marketplace"
+      "bundleIdentifier": "com.serviceapp.marketplace",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.serviceapp.marketplace",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
+      ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/service-app-mark.png",
         "backgroundColor": "#1E3A5F"
@@ -32,16 +40,32 @@
       [
         "expo-router",
         {
-          "origin": "https://replit.com/"
+          "origin": "https://myapp1-f4fc1.web.app"
         }
       ],
       "expo-font",
       "expo-web-browser",
       [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Service Sphere uses your location once, when you tap Use current area, to find jobs or providers near you. It is rounded to about a kilometer before it is saved.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Service Sphere needs access to the photos you choose so you can add them to a job or use one as your profile picture.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-notifications",
         {
           "icon": "./assets/images/service-app-mark.png",
-          "color": "#2563EB",
+          "color": "#1E3A5F",
           "sounds": []
         }
       ]

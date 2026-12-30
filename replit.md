@@ -1,6 +1,6 @@
 # Service App
 
-A two-sided marketplace mobile app (Android-first) where Employers post jobs and Providers accept, negotiate quotes via in-app chat, complete the work, and mutually review each other.
+A two-sided marketplace mobile app (Android-first) for the United States. Customers post jobs, providers send private quotes, the customer chooses one, and both sides review each other. (Data still uses the role name `employer` for customers.) See `LAUNCH_CHECKLIST.md` before going public.
 
 ## Run & Operate
 
@@ -32,15 +32,16 @@ A two-sided marketplace mobile app (Android-first) where Employers post jobs and
 - **Dual-mode data layer**: Firebase activates when all six `EXPO_PUBLIC_FIREBASE_*` env vars are present (`isFirebaseConfigured` in `lib/firebase.ts`); otherwise the app runs in demo mode on AsyncStorage (key `@service-app-state-v2`) with seeded demo accounts. No code change needed to switch — just add the secrets and restart.
 - **EXPO_PUBLIC_* vars are baked at bundle time**: changing secrets requires a workflow restart (not just a hot-reload) before the app picks them up.
 - **Firebase v12 RN persistence**: `getReactNativePersistence` is accessed via a guarded `require()` with `getAuth` fallback because v12 changed the import path.
-- **No composite Firestore indexes**: all queries use single fields only (`orderBy createdAtMs`, `where participants array-contains`), so no index configuration is needed in Firebase Console.
+- **Firestore indexes are required**: ratings, quotes and urgent requests fail on the live project without `firestore.indexes.json`. The emulator does not show this.
 - **RN Web ignores `Alert.alert`**: replaced with a custom `ConfirmDialog` modal (`components/ConfirmDialog.tsx`) for all destructive confirmations.
-- **Job lifecycle**: open → negotiating → accepted (both sides accept quote) → completed. Payment tracked separately as pending / paid / refunded (manual, no Stripe).
-- **5% platform fee** charged to the provider: `providerReceives = agreedPrice × 0.95`.
+- **Job lifecycle**: open → accepted (customer chooses a quote) → completed. Urgent requests go through negotiating first. Either side can end an unpaid match, which reopens the job, and the customer can cancel. Payment tracked separately as pending / paid / refunded (manual, no Stripe).
+- **No platform fee**: `PLATFORM_FEE_RATE` is 0. The app never collected the old 5%, and a deduction weakens the referral marketplace position (see `LAUNCH_CHECKLIST.md`).
+- **Legal text lives in `lib/legal.ts`** and feeds both the app and the website. Bump `TERMS_VERSION` when it changes, so members are asked to accept again.
 
 ## Product
 
-- Employers post jobs in 10 categories; providers browse and accept them.
-- Quote negotiation happens in real-time chat; both sides must accept before the job is confirmed.
+- Customers post jobs in 10 categories; providers browse and quote on them. Plumbing, electrical and pest control need a license number.
+- Each quote is visible only to its provider and the customer.
 - Mutual reviews with star ratings, sub-ratings (quality / communication / punctuality), and tags.
 - In-app notifications for quotes, job updates, and reviews.
 - Report/block system; saved jobs; public provider profiles.

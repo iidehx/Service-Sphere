@@ -19,9 +19,9 @@ Core product rules:
 
 - Email/password is the primary login. Google sign-in is also present; the web flow works, but Android requires a native development/production build rather than Expo Go.
 - Profiles have roles (`employer` or `provider`) and must be complete before some marketplace actions, including emergency matching.
-- A normal job progresses through `open` → `negotiating` → `accepted` → `completed`. Both participants accept the quote before the normal job becomes accepted.
+- A normal job progresses through `open` → `accepted` → `completed`. Providers send quotes and the customer chooses one. Only urgent jobs use `negotiating`.
 - Payment state is tracked as `pending`, `paid`, or `refunded`, but payments are **manual**. There is no Stripe or other payment processor integration.
-- The platform fee is 5%; provider net is calculated as the agreed price × 0.95.
+- There is no platform fee (changed December 2026; it used to say 5%, which was never collected).
 - Employers, rather than providers, currently mark a normal accepted job complete. Providers have a separate affordance for adding after/completion photos.
 
 ## Repository and runtime
